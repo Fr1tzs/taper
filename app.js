@@ -9,44 +9,60 @@ const esc=t=>String(t??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&a
 const label=(name,action,icon,extra='')=>`<button class="icon" type="button" title="${name}" aria-label="${name}" data-act="${action}" ${extra}>${ico(icon)}</button>`;
 const two=n=>String(n).padStart(2,'0');
 const cal=window.TrainingCalendar;
-let currentDate='';
-const fmt=iso=>new Date(iso).toLocaleDateString('en-US',{month:'short',day:'numeric'});
+
+const {weighted,getSlot,activeSlots,setCount,total,done,validRow,emptyLog,fresh,
+       reconcile,recognitionQueue,swipe,summarize}=window.Tracker;
+const fmt=iso=>new Date(iso+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
 const key='taper.eight.v1';
-const blank=()=>({version:1,week:1,day:0,logs:{},dates:{}});
-let state=blank(), tab='Workout', filter='All', search='', pending, toastTimeout, storageOK=true, blocked=false;
-const sessions=Array.from({length:56},(_,n)=>({week:1+Math.floor(n/7),day:n%7}));
+const sessions=cal.slots;
 const idOf=(w,d)=>w+'-'+d;
-const current=()=>idOf(state.week,state.day);
-const emptyLog=()=>({entries:{},chosen:{},notes:'',reflection:['','',''],finished:false});
-const log=()=>state.logs[current()]??=emptyLog();
-const plan=()=>getSession(state.week,state.day);
-const getSlot=(s,l)=>s.alternatives.find(a=>a.id===l?.chosen[s.id])||s;
 const entry=(l,id,i)=>l?.entries[id]?.[i];
 const reps=s=>s.min+(s.max===s.min?'':'–'+s.max)+' '+s.unit+(s.side?' / '+s.side:'');
-const weighted=id=>![2,3,10,12,13,14,17].includes(id);
-const activeSlots=(p,l)=>p.slots.map(s=>getSlot(s,l));
-const setCount=(s,l)=>l?.entries[s.id]?.filter(r=>r?.done).length||0;
-const total=(p,l)=>activeSlots(p,l).reduce((sum,s)=>sum+s.sets,0);
-const done=(p,l)=>activeSlots(p,l).reduce((sum,s)=>sum+setCount(s,l),0);
+let state=fresh(),history=null,tab='Workout',slide=0,filter='All',search='',pending,toastTimeout;
+let storageOK=true,blocked=false,writing=false,dirty=false,saveTimer=0,historyRequest=0;
+const OCR=recognitionQueue(650);
+const view=()=>history||state;
+const current=()=>idOf(view().week,view().day);
+const cycle=()=>history?.cycle||state.archives.length+1;
+const log=()=>view().logs[current()]??=emptyLog();
+const plan=()=>getSession(view().week,view().day);
+const slotName=(w,d)=>d===6?(getSession(w,d).optional?'Light legs & abs':'Recovery'):['Push','Legs','Pull & neck'][d%3];
+const title=()=>`Workout ${cal.letter(view().day)} · ${slotName(view().week,view().day)}`;
 function toast(t){const box=$('#toast');box.textContent=t;box.hidden=false;clearTimeout(toastTimeout);toastTimeout=setTimeout(()=>box.hidden=true,3300)}
 function alerts(){
   $('#alerts').textContent=blocked?'Saved log could not load. Export a recovery copy in Settings before restoring a backup.':
     !storageOK?'Storage unavailable. Export your log before closing the app.':
     !navigator.onLine?'Offline · Training is available. Videos need an internet connection.':'';
 }
+
+function storeActive(v){
+  localStorage.setItem(key,JSON.stringify(v));
+}
 function save(){
-  if(blocked)return;
-  try{localStorage.setItem(key,JSON.stringify(state));storageOK=true}catch{storageOK=false}
+  clearTimeout(saveTimer);
+  if(!dirty||blocked||writing)return;
+  try{storeActive(state);dirty=false;storageOK=true}catch{storageOK=false}
   alerts();
 }
+function changed(){
+  if(history||blocked||writing)return;
+  dirty=true;clearTimeout(saveTimer);saveTimer=setTimeout(save,130);
+}
+function settle(){OCR.flushAll();save()}
 function validate(v){
   const ok=cond=>{if(!cond)throw Error('Invalid Taper backup')};
   const obj=o=>o&&typeof o==='object'&&!Array.isArray(o);
   const time=n=>Number.isFinite(n)&&n>=0&&n<9e15;
   ok(obj(v)&&v.version===1&&obj(v.logs)&&obj(v.dates));
   getSession(v.week,v.day);
+  v.archives??=[];v.carry??={};
+  ok(Array.isArray(v.archives)&&v.archives.every(item=>obj(item)&&typeof item.key==='string'&&item.key.length<=80&&
+    [item.workouts,item.sets].every(n=>Number.isSafeInteger(n)&&n>=0)));
+  ok(obj(v.carry)&&Object.entries(v.carry).every(([id,rows])=>moves[id]&&Array.isArray(rows)&&rows.length<=4&&
+    rows.every(r=>obj(r)&&validRow({id:+id},r)&&typeof r.w==='string'&&r.w.length<=8&&typeof r.r==='string')));
+  delete v.restDate;delete v.previewFinal;
   if(v.anchor!==undefined)ok(cal.validDate(v.anchor));
-  if(v.restDate!==undefined)ok(cal.validDate(v.restDate));
+
   for(const field of ['active','lastFinished'])if(v[field]!==undefined)ok(typeof v[field]==='string'&&/^[1-8]-[0-6]$/.test(v[field]));
   delete v.auto;delete v.rest;
   for(const [w,date] of Object.entries(v.dates))ok(/^[1-8]$/.test(w)&&typeof date==='string'&&(!date||/^\d{4}-\d{2}-\d{2}$/.test(date)));
@@ -73,234 +89,216 @@ function validate(v){
   }
   return v;
 }
-function validWeight(s,r){
-  if(!weighted(s.id))return true;
-  if(!r?.w||!/^\d*([.,]\d+)?$/.test(r.w))return false;
-  const lb=Number(r.w.replace(',','.'));
-  return Number.isFinite(lb)&&lb>=(s.id===15?0:0.01);
+
+function validateCycle(record,index){
+  if(record?.cycle!==index+1)throw Error('Wrong cycle');
+  validate({...fresh(),logs:record.logs,carry:record.carry||{}});
+  return record;
 }
-function validRow(s,r){
-  return Number.isInteger(+r?.r)&&+r.r>0&&+r.r<=999&&validWeight(s,r);
-}
-try {
+try{
   const raw=localStorage.getItem(key);
   if(raw)try{state=validate(JSON.parse(raw))}catch{blocked=true}
 }catch{storageOK=false}
-function selectDay(w,d){
-  getSession(w,d);
-  state.week=w;state.day=d;
-  tab='Workout';log();
-  save();render();window.scrollTo(0,0);
+// No weekday, date changes or start button determine program position.
+function choose(w,d){
+  settle();
+  const p=getSession(w,d);
+  view().week=w;view().day=d;
+  const l=log();
+  const first=activeSlots(p,l).findIndex(s=>setCount(s,l)<s.sets);
+  slide=history||first<0?0:first;
+  tab='Workout';changed();save();render();window.scrollTo(0,0);
 }
-function noteActivity(l){
-  state.active=current();l.workedOn=cal.stamp();
-  delete state.restDate;
-}
-function complete(l){
-  l.finished=true;
-  l.completedOn=l.completedOn||cal.stamp();
-  state.lastFinished=current();
-  if(state.active===current())delete state.active;
-  delete state.restDate;
-}
-function goToday(){
-  delete state.previewFinal;
+function resume(){
+  settle();history=null;
   const t=cal.today(state);
-  currentDate=t.stamp;
-  selectDay(t.week,t.day);
+  choose(t.week,t.day);
 }
-function dateChanged(event){
-  if(document.hidden||Ink.busy()||mod.open||$('#demoDialog')?.open)return;
-  if(tab!=='Workout')return;
-  const today=cal.today(state);
-  const resume=event?.type==='pageshow'||event?.type==='visibilitychange';
-  if(today.stamp===currentDate&&(!resume||current()===idOf(today.week,today.day)))return;
-  if(!resume&&document.activeElement?.matches('textarea,input'))return;
-  goToday();
+function header(){
+  const t=cal.today(view()),{week,day}=view();
+  const brand=`<button class="brand" aria-label="Taper workout" data-act="Workout"><svg width="34" height="34" viewBox="0 0 41 40" aria-hidden="true">${Glyphs.brand}</svg>TAPER</button>`;
+  const weeks=tab!=='Workout'?'':`<div class="weekbar" role="group" aria-label="Training week"><strong>Week</strong>
+    ${Array.from({length:8},(_,i)=>`<button data-act="week" data-w="${i+1}" aria-label="Week ${i+1}" aria-pressed="${week===i+1}">${i+1}</button>`).join('')}</div>`;
+  const letters=tab!=='Workout'?'':`<div class="route"><div class="letters" role="group" aria-label="Workout"><strong>Workout</strong>
+    ${days.map((_,i)=>`<button data-act="day" data-d="${i}" aria-label="Workout ${cal.letter(i)}, ${slotName(week,i)}" aria-pressed="${day===i}" class="${view().logs[idOf(week,i)]?.finished?'completed':''}">${cal.letter(i)}</button>`).join('')}</div>
+    <div class="status" id="status">${statusText(t)}</div></div>`;
+  $('#header').innerHTML=`<div class="wrap top">${brand}${weeks}
+    <nav>${[['Workout','Dumbbell'],['Progress','ChartNoAxesColumn'],['Library','Library']].filter(([a])=>a!=='Workout'||tab!=='Workout').map(([a,icon])=>`<button data-act="${a}" aria-label="${a}" aria-current="${tab===a?'page':'false'}">${ico(icon,23)}<span>${a}</span></button>`).join('')}${label('Settings','settings','Settings')}</nav></div>
+    ${letters}`;
+}
+function statusText(next=cal.today(view())){
+  if(history)return `<button data-act="Workout">Cycle ${cycle()} · Read only ${ico('ArrowRight',17)} Current</button>`;
+  if(next.complete)return `<button data-act="repeat">${ico('Repeat2',19)}Repeat program</button>`;
+  if(current()!==next.key)return `<button data-act="Workout">${log().finished?'Saved · ':''}Next · W${next.week} ${cal.letter(next.day)} ${ico('ArrowRight',18)}</button>`;
+  return `Cycle ${cycle()} <span>·</span> ${slotName(view().week,view().day)}`;
 }
 const video=id=>`<button type="button" class="demo" data-video="${id}" aria-label="Watch ${esc(moves[id].name)} demo">${ico('CirclePlay',19)}<span>Demo</span></button>`;
-const slotName=(w,d)=>d===6?(getSession(w,d).optional?'Light':'Rest'):['Push','Legs','Pull'][d%3];
-const countWeek=w=>days.slice(0,6).filter((_,d)=>state.logs[idOf(w,d)]?.finished).length;
-const formatDay=iso=>new Date(iso+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
-function header(){
-  const today=cal.today(state);
-  const weeks=tab!=='Workout'?'':`<div class="weekbar" role="group" aria-label="Training week"><strong>Week</strong>
-    ${Array.from({length:8},(_,i)=>{
-      const w=i+1,count=countWeek(w);
-      return `<button data-act="week" data-w="${w}" aria-label="Week ${w}, ${count} of 6 workouts complete" aria-pressed="${state.week===w}" ${today.week===w?'aria-current="step"':''} class="${count===6?'complete':''}">${w}</button>`;
-    }).join('')}</div>`;
-  $('#header').innerHTML=`<div class="wrap top"><button class="brand" aria-label="Taper workout" data-act="Workout"><svg width="38" height="38" viewBox="0 0 41 40" aria-hidden="true">${Glyphs.brand}</svg>TAPER</button>
-  <nav>${[['Workout','Dumbbell'],['Progress','ChartNoAxesColumn'],['Library','Library']].map(([t,i])=>`<button data-act="${t}" aria-current="${tab===t?'page':'false'}">${ico(i,21)}${t}</button>`).join('')}</nav>
-  ${weeks}${label('Settings','settings','Settings')}</div>`;
-}
-function weekPanel(){
-  const w=state.week,t=cal.today(state);
-  return `<div class="daylist" role="group" aria-label="Workouts in week ${w}">${days.map((_,i)=>{
-    const sess=getSession(w,i),l=state.logs[idOf(w,i)],here=t.week===w&&t.day===i;
-    return `<button data-act="day" data-d="${i}" ${here?'aria-current="step"':''} class="day ${l?.finished?'finished':''}" aria-label="Day ${i+1}, ${sess.title}${l?.finished?', finished':here?', today':''}" aria-pressed="${i===state.day}">
-    <span>Day ${i+1}</span><b>${slotName(w,i)}</b>${l?.finished?ico('Check',17):''}</button>`
-  }).join('')}</div>`;
-}
-function hero(){
-  const p=plan(),l=log(),n=state.day%3,rest=!p.slots.length;
-  const title=rest?'Rest day':p.optional?'Light legs & abs':['Push day','Leg day','Pull & neck'][n];
-  const desc=rest?'Take a breather and review your week.':p.optional?'Optional · Quads, hamstrings & abs':['Chest, shoulders & triceps','Quads, glutes, hamstrings & calves','Back, biceps, rear delts & neck'][n];
-  const today=cal.today(state),here=today.key===current();
-  const when=l.finished?('Completed'+(l.completedOn?' · '+formatDay(l.completedOn):'')):here&&!today.complete?formatDay(today.stamp):'Week '+state.week+' · Day '+(state.day+1);
-  let action='';
-  if(!here)action=`<button class="edit" data-act="Workout">${ico('ArrowLeft',20)}Today</button>`;
-  else if(!l.finished&&!rest&&!p.optional)action=`<button class="edit" data-act="defer">${ico('CalendarDays',20)}Rest today</button>`;
-  return `<section class="hero">
-  <div><div class="kicker"><i></i> ${when}</div><h1>${title}</h1><p>${desc}</p></div>
-  <div class="heroButtons">${l.finished?`<button class="edit" data-act="edit">${ico('Pencil',18)}Edit</button>`:''}${action}</div></section>`;
-}
-function pauseCard(t){
-  return `<section class="hero"><div><div class="kicker"><i></i> ${formatDay(t.stamp)}</div><h1>Rest day</h1><p>Your ${slotName(t.week,t.day).toLowerCase()} workout will be here when you return.</p></div>
-    <div class="heroButtons"><button class="edit" data-act="resume">Train today</button></div></section>`;
-}
 function previous(id){
-  const before=(state.week-1)*7+state.day;
+  const before=(view().week-1)*7+view().day;
   for(let i=before-1;i>=0;i--){
-    const w=1+Math.floor(i/7),d=i%7,l=state.logs[idOf(w,d)];
+    const w=1+Math.floor(i/7),d=i%7,l=view().logs[idOf(w,d)];
     if(!l?.entries[id]||!activeSlots(getSession(w,d),l).some(s=>s.id===id))continue;
     if(l.entries[id].some(r=>r?.done))return l.entries[id];
   }
-  return [];
+  return view().carry?.[id]||[];
 }
-function setRows(s,l,slot){
-  const prev=previous(s.id),w=weighted(s.id),sec=s.unit==='sec';
-  const last=prev.filter(r=>r?.done).map(r=>(w?esc(r.w)+' × ':'')+esc(r.r)+(sec?'s':''));
-  return `<div class="setgrid ${w?'':'single'}"><div class="setlabels setrow"><span>Set</span>${w?'<span>Lbs each</span>':''}<span>${sec?'Sec':'Reps'}${s.side?' / '+s.side:''}</span><span>Done</span></div>
-  ${Array.from({length:s.sets},(_,i)=>{
-    const r=entry(l,s.id,i),locked=r?.done||l.finished;
-    function box(f,aria){
-      const text=moves[s.id].name+' set '+(i+1)+' '+aria,value=esc(r?.[f]);
-      return `<div class="pad ${locked?'locked':''}">
-        <input aria-label="${text}" data-field="${f}" data-row="${i}" data-id="${s.id}" inputmode="${f==='w'?'decimal':'numeric'}" type="text" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="${f==='w'?6:3}" value="${value}" placeholder="—" ${locked?'readonly':''}>
+
+function sheet(base,i,l){
+  const s=getSlot(base,l),m=moves[s.id],w=weighted(s.id),sec=s.unit==='sec';
+  const prev=previous(s.id).filter(r=>r?.done).map(r=>(w?esc(r.w)+'×':'')+esc(r.r)+(sec?'s':'')).join(' · ');
+  const rows=Array.from({length:s.sets},(_,j)=>{
+    const r=entry(l,s.id,j);
+    function pad(f,what){
+      const text=m.name+' set '+(j+1)+' '+what;
+      return `<div class="pad">
+        <input aria-label="${text}" data-field="${f}" data-id="${s.id}" data-row="${j}" inputmode="${f==='w'?'decimal':'numeric'}" autocomplete="off" spellcheck="false" maxlength="${f==='w'?6:3}" value="${esc(r?.[f])}" ${history?'readonly':''}>
         <canvas class="digits" aria-hidden="true"></canvas>
-        <button class="reading" type="button" tabindex="-1" ${locked?'disabled':''}></button>
-        ${l.finished?'':label('Clear '+text,'erase','X')}
+        <button type="button" class="reading" ${history?'disabled':''}></button>
+        ${history?'':label('Clear '+text,'erase','X')}
       </div>`;
     }
-    return `<div class="setrow ${r?.done?'logged':''}"><b>${i+1}</b>
-      ${w?box('w','pounds per dumbbell'):''}
-      ${box('r',sec?'seconds':'repetitions')}
-      <button class="tick" data-act="set" data-i="${slot}" data-row="${i}" aria-pressed="${!!r?.done}" aria-label="${r?.done?'Uncheck':'Complete'} set ${i+1} for ${moves[s.id].name}" ${l.finished?'disabled':''}>${ico('Check',22)}</button>
-    </div>`
-  }).join('')}
-  ${last.length?`<div class="previous">Last time <b>${last.join(' &nbsp;·&nbsp; ')}</b></div>`:''}</div>`;
+    return `<div class="setrow ${r?.done?'logged':''}"><b>${j+1}${ico('Check',19)}</b>${w?pad('w','pounds per dumbbell'):''}${pad('r',sec?'seconds':'repetitions')}</div>`;
+  }).join('');
+  return `<article class="lift ${w?'':'single'}" id="lift${i}">
+    <div class="liftHead"><div class="liftName"><h1>${m.name}</h1>
+      <div class="target">${s.sets} sets × ${reps(s)} <span>·</span> ${plan().effort}${plan().optional?' · Optional':''}</div></div>
+      ${!history&&base.alternatives.length?label('Swap '+m.name,'swap','ArrowLeftRight',`data-i="${i}"`):''}${video(s.id)}</div>
+    <div class="setlabels"><span>Set</span>${w?'<span>Lbs each</span>':''}<span>${sec?'Sec':'Reps'}${s.side?' / '+s.side:''}</span></div>
+    ${rows}
+    ${prev?`<div class="previous">Last time <b>${prev}</b></div>`:''}
+  </article>`;
 }
-function getRow(d){
-  const list=log().entries[d.id]??=[];
-  return list[d.row]??={r:'',w:'',done:false};
+function repaint(){
+  const p=plan(),l=log();
+  const el=$('#setStatus');
+  if(el)el.textContent=done(p,l)+' / '+total(p,l)+' sets';
+  const day=$('.letters [aria-pressed=true]');
+  day?.classList.toggle('completed',!!l.finished);
+  const status=$('#status');
+  if(status){
+    const html=statusText();
+    if(html!==status.innerHTML)status.innerHTML=html;
+  }
+  const s=activeSlots(p,l)[slide];
+  if(!s)return;
+  $$('.setrow').forEach((el,i)=>el.classList.toggle('logged',!!entry(l,s.id,i)?.done));
+  $('.position [aria-current]')?.classList.toggle('filled',setCount(s,l)===s.sets);
+}
+function updateRow(d,value,ink){
+  const l=log(),list=l.entries[d.id]??=[];
+  const r=list[d.row]??={r:'',w:'',done:false};
+  if(ink!==undefined){
+    r.ink??={};
+    if(ink.length)r.ink[d.field]=ink;else delete r.ink[d.field];
+  }
+  r[d.field]=value;
+  if(value||ink?.length){
+    state.active=current();
+    l.workedOn=cal.stamp();
+  }
+  reconcile(plan(),l);
+  if(l.finished&&state.active===current())delete state.active;
+  changed();repaint();
+}
+function bindPad(pad){
+  const field=pad.querySelector('input'),d=field.dataset,f=d.field;
+  const canvas=pad.querySelector('canvas'),reading=pad.querySelector('.reading'),erase=pad.querySelector('[data-act=erase]');
+  const strokes=entry(log(),d.id,d.row)?.ink?.[f]||[];
+  let pendingRead=false,edited=false;
+  function sync(){
+    pad.classList.toggle('written',!!strokes.length);
+    if(erase)erase.disabled=!strokes.length&&!field.value;
+    reading.textContent=pendingRead?'…':field.value||'?';
+    reading.setAttribute('aria-label',(history?'Logged ':'Correct ')+field.getAttribute('aria-label')+', '+(field.value||'unreadable'));
+  }
+  function type(){
+    if(history)return;
+    OCR.flush(field);field.focus();field.select();
+  }
+  function recognize(){
+    pendingRead=false;
+    // Keep smaller handwriting legible on a tall portrait pad.
+    field.value=Ink.read(strokes,f==='w',Math.min(65,12288/Math.max(1,canvas.clientHeight)));
+    updateRow(d,field.value,strokes);sync();
+  }
+  const ink=Ink.bind(canvas,strokes,{
+    locked:!!history,tap:type,limit:()=>toast('Clear this field before writing more.'),
+    begin(){if(pendingRead)OCR.cancel(field)},
+    interrupted(){if(pendingRead)OCR.schedule(field,recognize)},
+    onChange(points){
+      OCR.cancel(field);
+      pendingRead=points.length>0;
+      if(!pendingRead){field.value='';updateRow(d,'',[])}
+      else{
+        OCR.schedule(field,recognize);
+      }
+      sync();
+    }
+  });
+  sync();
+  if(history)return;
+  field.addEventListener('focus',()=>{OCR.flush(field);pad.classList.add('typing')});
+  field.addEventListener('blur',()=>{
+    if(edited&&!field.value&&strokes.length)ink.clear();
+    edited=false;pad.classList.remove('typing');sync();save();
+  });
+  field.addEventListener('input',()=>{
+    edited=true;
+    field.value=f==='w'?field.value.replace(/[^\d.,]/g,'').replaceAll(',','.').replace(/(\..*)\./g,'$1'):field.value.replace(/\D/g,'');
+    updateRow(d,field.value);sync();
+  });
+  field.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();field.blur()}});
+  reading.addEventListener('click',type);
+  function clear(e){
+    if(erase.disabled||!erase.isConnected)return;
+    e.preventDefault();edited=false;ink.clear();field.blur();save();
+  }
+  erase.addEventListener('pointerdown',e=>e.preventDefault());
+  erase.addEventListener('pointerup',clear);
+  erase.addEventListener('click',e=>{if(!e.detail)clear(e)});
 }
 function attachInk(){
-  const l=log();
-  for(const pad of $$('.pad')){
-    const field=pad.querySelector('input'),d=field.dataset,f=d.field;
-    const canvas=pad.querySelector('canvas'),reading=pad.querySelector('.reading');
-    const strokes=entry(l,d.id,d.row)?.ink?.[f]||[];
-    function sync(){
-      pad.classList.toggle('written',!!strokes.length);
-      const clear=pad.querySelector('[data-act=erase]');
-      if(clear)clear.disabled=!strokes.length&&!field.value;
-      reading.textContent=field.value||'?';
-      reading.setAttribute('aria-label',(field.readOnly?'Logged ':'Correct ')+field.getAttribute('aria-label')+', '+(field.value||'unreadable'));
-    }
-    function type(){
-      if(field.readOnly)return;
-      field.focus();field.select();
-    }
-    const ink=Ink.bind(canvas,strokes,{
-      locked:field.readOnly,tap:type,limit:()=>toast('Clear this box to write a new number.'),
-      onChange(points){
-        const r=getRow(d);r.ink??={};
-        if(points.length)r.ink[f]=points;else delete r.ink[f];
-        field.value=r[f]=Ink.read(points,f==='w');
-        field.removeAttribute('aria-invalid');
-        if(points.length)noteActivity(l);
-        sync();save();
-      }
-    });
-    sync();
-    field.addEventListener('focus',()=>pad.classList.add('typing'));
-    field.addEventListener('blur',()=>{
-      if(!field.value&&strokes.length&&!field.readOnly&&field.dataset.changed)ink.clear();
-      delete field.dataset.changed;
-      pad.classList.remove('typing');sync();
-    });
-    field.addEventListener('input',()=>{field.dataset.changed='1';sync()});
-    field.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();field.blur()}});
-    reading.addEventListener('click',type);
-    const erase=pad.querySelector('[data-act=erase]');
-    if(erase){
-      function clearBox(e){
-        if(l.finished||erase.disabled||!erase.isConnected)return;
-        e.preventDefault();
-        const r=getRow(d);
-        if(r.done){
-          r.done=false;r[f]='';if(r.ink)delete r.ink[f];
-          save();render();
-        }else{ink.clear();field.blur()}
-      }
-      // A pen or touch can dismiss the keyboard before a click fires on iPad.
-      erase.addEventListener('pointerdown',e=>e.preventDefault());
-      erase.addEventListener('pointerup',clearBox);
-      erase.addEventListener('click',e=>{if(!e.detail)clearBox(e)});
-    }
-  }
-  const paper=$('#notePaper');
-  if(!paper)return;
-  const undo=$('#undoNote'),clear=$('#clearNote'),strokes=l.noteInk||[];
-  function tools(){undo.disabled=clear.disabled=!strokes.length}
+  $$('.pad').forEach(bindPad);
+  const paper=$('#notePaper');if(!paper)return;
+  const l=log(),strokes=l.noteInk||[];
+  const undo=$('#undoNote'),clear=$('#clearNote');
+  function tools(){if(undo)undo.disabled=clear.disabled=!strokes.length}
   const note=Ink.bind(paper,strokes,{
-    notes:true,limit:()=>toast('This page is full. Add a typed note below.'),
-    onChange(points){l.noteInk=points;tools();save()}
+    notes:true,locked:!!history,limit:()=>toast('This page is full. Add a typed note below.'),
+    onChange(points){l.noteInk=points;tools();changed()}
   });
+  if(history)return;
   tools();
   undo.addEventListener('click',()=>note.undo());
   clear.addEventListener('click',()=>{
-    dialog('Clear handwriting?',`<p>Only the handwriting in this session’s notes will be erased. Your typed notes will stay.</p>
-      <div class="row"><button class="secondary" data-act="close">Cancel</button><button class="primary" id="erasePage">Clear handwriting</button></div>`);
+    dialog('Clear handwriting?',`<p>Your typed notes will stay.</p><div class="row"><button class="secondary" data-act="close">Cancel</button><button class="primary" id="erasePage">Clear handwriting</button></div>`);
     $('#erasePage').addEventListener('click',()=>{note.clear();closeModal()});
   });
 }
 function notes(l){
-  return `<section class="notes"><h2>${ico('NotebookPen',25)}Session notes</h2>
-    <div class="noteTools"><span>${ico('Pencil',16)} Write with Apple Pencil</span>
-      <button type="button" id="undoNote">${ico('RotateCcw',16)}Undo</button>
-      <button type="button" id="clearNote">${ico('Trash2',16)}Clear</button></div>
-    <canvas id="notePaper" aria-label="Handwritten session notes"></canvas>
-    <textarea maxlength="4000" aria-label="Session notes" data-notes rows="2" placeholder="Or type a note…">${esc(l.notes)}</textarea></section>`;
-}
-function exerciseCard(base,i){
-  const l=log(),s=getSlot(base,l),m=moves[s.id],checked=setCount(s,l);
-  return `<article class="lift ${checked===s.sets?'complete':''}" id="lift${i}">
-  <div class="liftHead"><div class="liftName"><span class="number">${checked===s.sets?ico('CircleCheck',34):two(i+1)}</span>
-  <div><h3>${m.name}</h3><div class="target">${s.sets} sets × ${reps(s)}</div></div></div>
-  ${base.alternatives.length&&!l.finished?label('Swap '+m.name,'swap','ArrowLeftRight',`data-i="${i}"`):''}${video(s.id)}
-  </div>
-  <div class="liftBody">${setRows(s,l,i)}
-  <div class="cue">${ico('Info',20)}<span>${m.cue}</span></div></div>
-  </article>`;
+  const t=cal.today(view()),p=plan();
+  const review=!p.slots.length?`<div class="reflections">${['Which lift felt easier?','Any lingering soreness?','What will you adjust?'].map((q,i)=>`<label>${q}<textarea data-ref="${i}" rows="1" maxlength="4000" ${history?'readonly':''}>${esc(l.reflection[i])}</textarea></label>`).join('')}</div>`:'';
+  const advance=history?'':t.complete?`<button class="primary" data-act="repeat">Repeat program</button>`:l.finished||view().day===6?`<button class="primary" data-act="Workout">Next workout ${ico('ArrowRight')}</button>`:
+    done(p,l)?`<button class="secondary" data-act="partial">Skip remaining sets</button>`:'';
+  return `<section class="notes"><div class="noteTools"><h2>${p.slots.length?'Session notes':'Recovery & notes'}</h2>
+    ${history?'':`<button id="undoNote">${ico('RotateCcw')}Undo</button><button id="clearNote">${ico('Trash2')}Clear</button>`}</div>
+    ${review}<canvas id="notePaper" aria-label="Handwritten session notes"></canvas>
+    <textarea maxlength="4000" aria-label="Session notes" data-notes rows="2" placeholder="Type a note…" ${history?'readonly':''}>${esc(l.notes)}</textarea>
+    <div class="noteActions"><button data-act="guide">${ico('BookOpen')}Program guide</button>${advance}</div></section>`;
 }
 function workout(){
-  const p=plan(),l=log(),rest=!p.slots.length,today=cal.today(state);
-  if(today.key===current()&&state.restDate===today.stamp&&!l.finished&&state.day<6)return weekPanel()+pauseCard(today);
-  if(today.complete&&today.key===current()&&!state.previewFinal)return weekPanel()+`<section class="hero"><div>
-    <div class="kicker"><i></i> 48 workouts</div><h1>Plan complete</h1><p>All eight training weeks are saved.</p></div>
-    <div class="heroButtons"><button class="edit" data-act="finalDay">View day 7</button><button class="edit" data-act="Progress">Progress</button></div></section>`;
-  const checkin=`<section class="panel reflections"><h2>Weekly check-in</h2>${['Which lift felt easier?','Any soreness by the next session?','What will you adjust next week?'].map((q,i)=>`<label>${q}<textarea data-ref="${i}" maxlength="4000" rows="2" placeholder="Add a note…">${esc(l.reflection[i])}</textarea></label>`).join('')}${!l.finished?'<button data-act="checkin" class="primary">Finish check-in</button>':''}</section>`;
-  const lifts=`<div class="listhead"><h2>Exercises <small>${p.slots.length}</small></h2><div class="progressText">${done(p,l)} / ${total(p,l)} sets <progress aria-label="Sets completed" value="${done(p,l)}" max="${total(p,l)}"></progress></div></div>
-  ${p.slots.map(exerciseCard).join('')}
-  <div class="effort">${ico('Target',19)}${p.effort}${p.optional?' · Optional session':''}<button data-act="guide">Training tips ${ico('ChevronRight',16)}</button></div>
-  `;
-  const finishButton=!rest&&!l.finished?`<button class="finish" data-act="finish">Finish workout ${ico('Check',19)}</button>`:'';
-  return `${weekPanel()}<div class="session">${hero()}${rest?checkin:lifts}${notes(l)}${finishButton}
-    ${l.finished?`<div class="saved">${ico('CircleCheck',24)}${rest?'Check-in saved':'Workout saved'}<button data-act="edit">Edit</button></div>`:''}
+  const p=plan(),l=log(),n=p.slots.length;
+  slide=Math.min(n,Math.max(0,slide));
+  return `<div class="deck"><div class="sheet">${slide<n?sheet(p.slots[slide],slide,l):notes(l)}</div></div>
+    <div class="pager">
+      ${label('Previous exercise','back','ChevronLeft',slide===0?'disabled':'')}
+      <span id="setStatus">${n?done(p,l)+' / '+total(p,l)+' sets':'Recovery'}</span>
+      <div class="position">${activeSlots(p,l).map((s,i)=>`<button data-act="page" data-i="${i}" aria-label="${moves[s.id].name}" ${i===slide?'aria-current="step"':''} class="${setCount(s,l)===s.sets?'filled':''}">${i+1}</button>`).join('')}
+      <button data-act="page" data-i="${n}" aria-label="Session notes" ${slide===n?'aria-current="step"':''}>${ico('NotebookPen',22)}</button></div>
+      <span class="nextLabel">${slide===n?title():slide===n-1?'Notes':'Swipe left'}</span>
+      ${label('Next exercise','forward','ChevronRight',slide===n?'disabled':'')}
     </div>`;
 }
-
 function libraryCards(){
   const subset=moves.filter(m=>(filter==='All'||filter===m.group)&&[m.name,m.muscles,m.equipment].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   return subset.map(m=>`<article class="panel reference"><div class="eyebrow">${m.group}</div><h3>${m.name}</h3><small>${m.muscles} · ${m.equipment}</small><p>${m.cue}</p>
@@ -315,33 +313,37 @@ function library(){
 function historyFor(id){
   const data=[];
   for(const {week:w,day:d} of sessions){
-    const l=state.logs[idOf(w,d)];if(!l)continue;
+    const l=view().logs[idOf(w,d)];if(!l)continue;
     const s=activeSlots(getSession(w,d),l).find(s=>s.id===id);
     if(!s||!setCount(s,l))continue;
     const rows=l.entries[id].filter(r=>r?.done);
-    data.push(`<button class="past" data-act="jump" data-key="${idOf(w,d)}"><b>W${w} · Day ${d+1}${l.completedOn?`<small>${fmt(l.completedOn+'T12:00:00')}</small>`:''}</b><span>${rows.map(r=>(weighted(id)?esc(r.w)+' lb × ':'')+esc(r.r)+(id===10?'s':'')).join('  /  ')}</span>${ico('ChevronRight',17)}</button>`);
+    data.push(`<button class="past" data-act="jump" data-key="${idOf(w,d)}"><b>W${w} · ${cal.letter(d)}${l.completedOn?`<small>${fmt(l.completedOn)}</small>`:''}</b><span>${rows.map(r=>(weighted(id)?esc(r.w)+' lb × ':'')+esc(r.r)+(id===10?'s':'')).join('  /  ')}</span>${ico('ChevronRight',17)}</button>`);
   }
   return data.length?`<section class="historyLift"><h3>${moves[id].name}</h3>${data.reverse().join('')}</section>`:'';
 }
+
 function progress(){
-  const tally=sessions.map(({week,day})=>{
-    const p=getSession(week,day),l=state.logs[idOf(week,day)];
-    return {key:idOf(week,day),n:done(p,l),finished:!!l?.finished,training:!!p.slots.length,w:week,d:day}
-  });
-  const completed=tally.filter(t=>t.finished&&t.training).length;
-  const sum=tally.reduce((a,b)=>a+b.n,0);
-  return `<div class="page"><div class="pageTitle"><div><div class="eyebrow">Eight-week program</div><h1>Progress</h1></div><button class="secondary" data-act="export">${ico('Download',19)}Export log</button></div>
-  <div class="tracking"><section class="panel"><h2>Weekly training</h2><p>${completed} workouts finished · ${sum} sets logged</p>
-  <div class="matrix"><div></div>${days.map((_,i)=>`<span>D${i+1}</span>`).join('')}
-  ${tally.map(t=>`${t.d===0?`<b>W${t.w}</b>`:''}<button data-act="jump" data-key="${t.key}" aria-label="Week ${t.w} Day ${t.d+1}, ${t.finished?'complete':t.n+' logged'}" class="${t.finished?'achieved':t.n?'underway':''} ${t.key===current()?'picked':''}">${t.finished?ico('Check',16):t.n||(!t.training?'R':'·')}</button>`).join('')}</div>
-  <small>Tap a day to open it. Numbers count logged sets. Day 7 is for rest or an optional light session.</small></section>
-  <section class="panel"><h2>Exercise history</h2><p>Completed sets by session</p>
-  <div id="sessions">${moves.map(m=>historyFor(m.id)).join('')||'<p class="empty">Check off a set to see it here.</p>'}</div></section></div></div>`;
+  const result=summarize(view().logs),life=summarize(state.logs);
+  for(const a of state.archives){life.sets+=a.sets;life.workouts+=a.workouts}
+  const currentCycle=state.archives.length+1;
+  return `<div class="page"><div class="pageTitle"><div><div class="eyebrow">${life.workouts} workouts · ${life.sets} sets all time</div><h1>Progress</h1></div><button class="secondary" data-act="export">${ico('Download',19)}Export all cycles</button></div>
+  <div class="filters">${Array.from({length:currentCycle},(_,i)=>`<button data-act="cycle" data-i="${i}" aria-pressed="${cycle()===i+1}">Cycle ${i+1}${i===currentCycle-1?' · Current':''}</button>`).reverse().join('')}</div>
+  <div class="tracking"><section class="panel"><h2>Cycle ${cycle()}</h2><p>${result.workouts} workouts · ${result.sets} sets logged</p>
+  <div class="matrix"><div></div>${days.map((_,i)=>`<span>${cal.letter(i)}</span>`).join('')}
+  ${sessions.map(({week,day,key})=>{
+    const l=view().logs[key],p=getSession(week,day),n=done(p,l);
+    return `${day===0?`<b>W${week}</b>`:''}<button data-act="jump" data-key="${key}" aria-label="Week ${week} workout ${cal.letter(day)}" class="${l?.finished?'achieved':n?'underway':''} ${key===current()?'picked':''}">${l?.finished?ico('Check',18):n||(!p.slots.length?'R':'·')}</button>`
+  }).join('')}</div>
+  <small>A–F are the six workouts in a training week. G is for recovery or an optional light session.</small>
+  ${history?'<p>Archived cycles are read only.</p>':`<button class="secondary repeat" data-act="repeat" ${result.sets?'':'disabled'}>${ico('Repeat2')}Repeat program</button>`}</section>
+  <section class="panel"><h2>Exercise history</h2><div id="sessions">${moves.map(m=>historyFor(m.id)).join('')||'<p class="empty">Enter a set to see your history here.</p>'}</div></section></div></div>`;
 }
 function render(){
-  Ink.reset();header();
-  $('#content').className='wrap '+tab.toLowerCase();
-  $('#content').innerHTML=tab==='Workout'?workout():tab==='Progress'?progress():library();
+  OCR.reset();Ink.reset();header();
+  document.body.classList.toggle('training',tab==='Workout');
+  const el=$('#content');
+  el.className='wrap '+tab.toLowerCase();
+  el.innerHTML=tab==='Workout'?workout():tab==='Progress'?progress():library();
   if(tab==='Workout')attachInk();
   alerts();
 }
@@ -351,9 +353,9 @@ function dialog(title,body){
   mod.scrollTop=0;
 }
 function settings(){
-  dialog('Settings',`<h3>Apple Pencil</h3><p>Write a number in each box, leaving a gap between digits. Tap the small reading to correct it without losing your ink. Tap × to clear just that box. Check off the last set to save the workout automatically. Recognition runs on this device.</p>
-  <h3>Flexible weeks</h3><p>Begin on any weekday. Missed days leave your next workout in place. After six workouts, day 7 is for recovery. Tap a week or day to look ahead, and tap Workout to return.</p>
-  <h3>Save your training</h3><p>Weights, reps and notes stay in this app on this device. Export a backup before clearing site data, switching devices or moving from Safari to the Home Screen app.</p>
+  dialog('Settings',`<h3>Apple Pencil</h3><p>Write with your Pencil. Swipe left or right with a finger to change exercises. Recognition runs after a brief pause. Tap the small reading to correct it without losing your ink. Tap × to clear just that box. Sets save as soon as all required values are valid. Recognition runs on this device.</p>
+  <h3>Flexible weeks</h3><p>Workouts A–F stay in order across days off. G is for recovery. Use Progress to repeat the program and review previous cycles.</p>
+  <h3>Save your training</h3><p>Weights, reps and notes stay in this app on this device. Export all cycles before clearing site data, switching devices or moving from Safari to the Home Screen app.</p>
   <div class="row"><button class="secondary" data-act="export">${ico('Download',18)}Export log</button><button class="secondary" data-act="restore">${ico('Upload',18)}Restore log</button></div>
   <h3>Install on iPad</h3><p>In Safari, tap Share, then Add to Home Screen. Look in View More if needed. Enable Open as Web App if available and tap Add.</p>
   <p id="cacheable">Checking offline status…</p><button data-act="guide" class="secondary">${ico('BookOpen',18)}Program guide</button> <a class="licenses" href="./notices.txt" target="_blank" rel="noopener">Credits</a>`);
@@ -365,126 +367,197 @@ function settings(){
   })();
 }
 function guide(){
-  dialog('Program guide',`<h3>Eight flexible training weeks</h3><p>Repeat Push, Legs, then Pull & neck twice per training week. Start on any weekday with an easy warm-up set. Missing a day leaves your place saved. Avoid doubling up.</p><p>Complete all sets or use Finish workout to end a partial session. Your next workout appears the next day. Day 7 is a recovery day after six completed workouts. The next week follows automatically, even if you leave the check-in blank.</p>
-  <h3>Weeks 1–2 · Learn the lifts</h3><p>Start with two working sets. Leave about three clean reps in reserve. Use day 7 to rest and check in.</p>
-  <h3>Weeks 3–4 · Build volume</h3><p>Add the listed sets if recovered. Leave two good reps in reserve. Day 7 is optional, with three reps to spare.</p>
+  dialog('Program guide',`<h3>Eight flexible training weeks</h3><p>Repeat Push, Legs, then Pull & neck twice per training week. Start on any weekday with an easy warm-up set. Missing a day leaves your place saved. Avoid doubling up.</p><p>Workouts A–F are your six sessions. Valid entries save automatically. Swipe to Notes to skip remaining sets if you stop early. Take a recovery day after F. G is optional. After week 8, repeat the program from Progress to save the current cycle and return to week 1.</p>
+  <h3>Weeks 1–2 · Learn the lifts</h3><p>Start with two working sets. Leave about three clean reps in reserve. Use G to rest and check in.</p>
+  <h3>Weeks 3–4 · Build volume</h3><p>Add the listed sets if recovered. Leave two good reps in reserve. Workout G is optional, with three reps to spare.</p>
   <h3>Weeks 5–8 · Add reps or weight</h3><p>Leave one or two clean reps in reserve. If recovery suffers, go back to the previous number of sets. Once you hit the top of the range in every set with good form, add the smallest weight increment. At 50 lb, add reps or use a harder variation.</p>
-  <h3>Log one set at a time</h3><p>Write pounds per dumbbell and reps. Check each reading before logging. Tap a box to type instead. For a single-sided move, do both sides before checking the set and record reps per side. Rest 2–3 minutes on big lifts and 1–2 minutes on smaller exercises.</p>
+  <h3>Log one set at a time</h3><p>Write pounds per dumbbell and reps. Check each reading before logging. Tap a box to type instead. For a single-sided move, do both sides before logging the set and record reps per side. Rest 2–3 minutes on big lifts and 1–2 minutes on smaller exercises.</p>
   <h3>Neck holds</h3><p>Use gentle hand pressure only. Breathe normally and keep your head still. Log seconds per side. Skip if you have neck problems or a recent injury until cleared by a clinician. Stop and seek medical advice for pain, dizziness, tingling or numbness.</p>
   <p>Demos are for form. Follow your log for sets and reps.</p>`);
 }
-function exportLog(){
-  const raw=blocked?localStorage.getItem(key):JSON.stringify(state);
-  const u=URL.createObjectURL(new Blob([raw],{type:'application/json'})),a=document.createElement('a');
-  a.download='taper-'+cal.stamp()+'.json';a.href=u;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+
+const ids=v=>v.archives.map(a=>a.key);
+function errorDialog(title,text){
+  dialog(title,`<p>${esc(text)}</p><button data-act="close" class="secondary">Close</button>`);
+}
+async function selectCycle(i){
+  const request=++historyRequest;
+  try{
+    const v=i===state.archives.length?null:validateCycle(await CycleArchive.get(state.archives[i].key),i);
+    if(request!==historyRequest||tab!=='Progress')return;
+    history=v;render();
+  }catch{errorDialog('Cycle unavailable','This device could not open that archive. Your current cycle is unchanged.')}
+}
+function repeatDialog(){
+  if(blocked||!storageOK)return errorDialog('Unable to repeat','Export a backup and check available site storage first.');
+  const n=state.archives.length+1;
+  dialog('Repeat the program?',`<p>Cycle ${n} will be saved in Progress, including your weights, reps and notes. Cycle ${n+1} opens on week 1, workout A. Your last weights will remain visible as a reference.</p>
+    ${cal.today(state).complete?'':'<p>This cycle is unfinished. Its archive will be read only.</p>'}
+    <div class="row"><button data-act="close" class="secondary">Cancel</button><button class="primary" data-act="confirmRepeat">Begin cycle ${n+1}</button></div>`);
+}
+async function switchCycle(repeating){
+  if(writing)return;
+  writing=true;
+  const currentState=state;
+  dialog('Saving cycles…','<p>Saving your history on this device.</p>');
+  try{
+    const before=localStorage.getItem(key);
+    let next;
+    if(repeating){
+      const record={cycle:state.archives.length+1,logs:state.logs,carry:state.carry};
+      const id=await CycleArchive.put(record);
+      next=Tracker.repeat(state,id);
+    }else{
+      const {active,cycles}=pending;
+      const keys=await CycleArchive.putMany(cycles);
+      next=active;
+      next.archives=keys.map((id,i)=>({key:id,...summarize(cycles[i].logs)}));
+    }
+    if(currentState!==state||before!==localStorage.getItem(key))throw Error('Log changed');
+    storeActive(next);
+    state=next;dirty=false;storageOK=true;blocked=false;pending=null;history=null;
+    writing=false;closeModal();resume();toast(repeating?'Previous cycle saved in Progress.':'All cycles restored.');
+  }catch{
+    writing=false;errorDialog('Could not save cycles','Your previous log is unchanged. Close other tabs, check device storage and try again.');
+  }
+}
+async function exportLog(){
+  settle();
+  try{
+    const snapshot=structuredClone(state);
+    const raw=blocked?localStorage.getItem(key):JSON.stringify({format:'taper-cycles-v1',active:snapshot,cycles:await CycleArchive.all(ids(snapshot))});
+    const u=URL.createObjectURL(new Blob([raw],{type:'application/json'})),a=document.createElement('a');
+    a.download='taper-'+cal.stamp()+'.json';a.href=u;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+  }catch{errorDialog('Export unavailable','One or more archived cycles could not be read. Check site storage and try again.')}
 }
 $('#restore').addEventListener('change',async e=>{
   const f=e.target.files[0];e.target.value='';if(!f)return;
   try{
-    if(f.size>12000000)throw Error();
-    pending=validate(JSON.parse(await f.text()));
-    dialog('Restore log?',`<p>This will replace the log on this device with your backup from week ${pending.week}. You can export your current log first.</p><div class="row"><button class="secondary" data-act="export">Export current log</button><button class="primary" data-act="replace">Restore backup</button></div>`)
-  }catch{pending=null;dialog('Cannot restore log','<p>Select a valid Taper JSON backup. Your existing log is unchanged.</p>')}
+    const backup=JSON.parse(await f.text());
+    const wrapped=backup.format==='taper-cycles-v1';
+    const active=validate(wrapped?backup.active:backup);
+    const cycles=wrapped?backup.cycles:[];
+    if(!Array.isArray(cycles)||active.archives.length!==cycles.length)throw Error();
+    cycles.forEach(validateCycle);
+    pending={active,cycles};
+    dialog('Restore all cycles?',`<p>This backup contains ${cycles.length+1} cycle(s). It will replace all training history in this app.</p><div class="row"><button class="secondary" data-act="export">Export current log</button><button class="primary" data-act="replace">Restore backup</button></div>`);
+  }catch{pending=null;errorDialog('Cannot restore log','Select a complete Taper JSON backup. Your existing log is unchanged.')}
 });
 function chooseSwap(i){
   const base=plan().slots[i],s=getSlot(base,log());
   dialog('Swap exercise',`<p>Choose one movement for this session. Switching back restores any sets already entered.</p>${[base,...base.alternatives].map(a=>`<div class="swaprow"><button data-act="choose" data-id="${a.id}" data-base="${base.id}" class="choice ${a.id===s.id?'chosen':''}"><b>${moves[a.id].name}</b><small>${a.sets} sets × ${reps(a)}</small></button>${video(a.id)}</div>`).join('')}`);
 }
-function mark(i,j){
-  const l=log(),p=plan(),s=getSlot(p.slots[i],l),r=entry(l,s.id,j);
-  if(l.finished)return;
-  if(r?.done)r.done=false;
-  else {
-    if(!validRow(s,r)){
-      const needW=!validWeight(s,r);
-      const name=needW?'weight per dumbbell':s.id===10?'seconds per side':'rep count';
-      const field=$(`#lift${i} [data-row="${j}"][data-field="${needW?'w':'r'}"]`);
-      field?.focus();field?.setAttribute('aria-invalid','true');toast('Enter a valid '+name+' first.');return;
-    }
-    r.done=true;
-  }
-  noteActivity(l);
-  const all=done(p,l)===total(p,l);
-  if(all)complete(l);
-  save();render();
-  if(all)toast('All sets complete. Workout saved.');
-}
-function finish(){
-  const p=plan(),l=log();
-  if(!done(p,l)){toast('Check off a set before finishing.');return}
-  const missing=total(p,l)-done(p,l);
-  dialog('Finish workout?',`<p>${done(p,l)} of ${total(p,l)} sets completed. ${missing?'Unchecked sets stay in the log and won’t count toward progress.':'Your sets and session notes are saved on this device.'}</p><div class="row"><button class="secondary" data-act="close">Keep going</button><button class="primary" data-act="confirm">Finish workout</button></div>`)
-}
+
 function closeModal(){if(mod.open)mod.close()}
-function finishNow(){
-  closeModal();complete(log());save();render();window.scrollTo(0,0);toast(plan().slots.length?'Workout saved':'Check-in saved')
+function moveTo(index){
+  const n=plan().slots.length;
+  if(index<0||index>n||index===slide)return;
+  const direction=Math.sign(index-slide);
+  settle();slide=index;
+  Ink.reset();
+  $('#content').innerHTML=workout();
+  attachInk();
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    $('.sheet').animate([{transform:`translateX(${direction*14}%)`,opacity:.5},{transform:'translateX(0)',opacity:1}],{duration:175,easing:'ease-out'});
+  }
 }
-function updateScreen(){save();render()}
+let drag=null;
+function canMove(){return tab==='Workout'&&!mod.open&&!$('#demoDialog')?.open&&!writing}
+document.addEventListener('pointerdown',e=>{
+  if(drag){drag.sheet.style.transform='';drag=null}
+  if(!canMove()||e.pointerType!=='touch'||e.isPrimary===false||Ink.busy()||!e.target.closest('.deck')||e.target.closest('textarea,button,input'))return;
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,sheet:$('.sheet')};
+},true);
+document.addEventListener('pointermove',e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(!drag.horizontal&&Math.abs(dy)>12&&Math.abs(dy)>Math.abs(dx)){drag=null;return}
+  if(Math.abs(dx)>10&&Math.abs(dx)>1.25*Math.abs(dy))drag.horizontal=true;
+  if(!drag.horizontal)return;
+  const edge=dx>0?slide===0:slide===plan().slots.length;
+  drag.sheet.style.transform=`translate3d(${dx*(edge?.09:.68)}px,0,0)`;
+});
+function release(e){
+  if(!drag||drag.id!==e.pointerId)return;
+  const {x,y,sheet}=drag;drag=null;
+  const delta=e.type==='pointerup'&&canMove()?swipe(e.clientX-x,e.clientY-y,sheet.clientWidth):0;
+  const from=sheet.style.transform;
+  sheet.style.transform='';
+  if(delta&&slide+delta>=0&&slide+delta<=plan().slots.length)moveTo(slide+delta);
+  else if(from)sheet.animate([{transform:from},{transform:'none'}],{duration:130,easing:'ease-out'});
+}
+document.addEventListener('pointerup',release);
+document.addEventListener('pointercancel',release);
+document.addEventListener('keydown',e=>{
+  if(canMove()&&!Ink.busy()&&!e.target.matches('input,textarea')&&['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault();moveTo(slide+(e.key==='ArrowRight'?1:-1));
+  }
+});
 document.addEventListener('input',e=>{
   const el=e.target,d=el.dataset;
   if(el.id==='find'){search=el.value;$('.library').innerHTML=libraryCards();return}
-  if(d.field){
-    const r=getRow(d);
-    if(r.done||log().finished)return;
-    el.removeAttribute('aria-invalid');
-    el.value=d.field==='w'?el.value.replace(/[^\d.,]/g,'').replace(',','.').replace(/(\..*)\./g,'$1'):el.value.replace(/\D/g,'');
-    r[d.field]=el.value;if(el.value)noteActivity(log());
-  }else if(d.ref!==undefined)log().reflection[d.ref]=el.value;
+  if(history)return;
+  if(d.ref!==undefined)log().reflection[d.ref]=el.value;
   else if(d.notes!==undefined)log().notes=el.value;
   else return;
-  save();
+  changed();
 });
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');
-  if(!b)return;
+  if(!b||b.disabled||writing)return;
   const d=b.dataset,a=d.act,i=+d.i;
+  if(a==='erase')return;
+  settle();
   switch(a){
-    case 'Workout':goToday();break;
+    case 'Workout':resume();break;
     case 'Library':case 'Progress':tab=a;render();window.scrollTo(0,0);break;
-    case 'day':if(state.week===8&&+d.d===6)state.previewFinal=true;selectDay(state.week,+d.d);break;
+    case 'day':choose(view().week,+d.d);break;
     case 'week':{
-      const w=+d.w,t=cal.today(state);
-      const pending=days.findIndex((_,n)=>n<6&&!state.logs[idOf(w,n)]?.finished);
-      selectDay(w,t.week===w?t.day:Math.max(0,pending));break;
+      const w=+d.w,next=cal.today(view());
+      const pending=days.findIndex((_,n)=>n<6&&!view().logs[idOf(w,n)]?.finished);
+      choose(w,next.week===w?next.day:Math.max(0,pending));break;
     }
-    case 'defer':state.restDate=cal.stamp();updateScreen();window.scrollTo(0,0);break;
-    case 'resume':delete state.restDate;updateScreen();break;
-    case 'finalDay':state.previewFinal=true;render();break;
-    case 'jump':if(d.key==='8-6')state.previewFinal=true;selectDay(...d.key.split('-').map(Number));break;
-    case 'edit':log().finished=false;noteActivity(log());updateScreen();break;
-    case 'swap':chooseSwap(i);break;
-    case 'choose':log().chosen[d.base]=+d.id;closeModal();updateScreen();break;
-    case 'set':mark(i,+d.row);break;
-    case 'finish':finish();break;
-    case 'checkin':case 'confirm':finishNow();break;
+    case 'jump':choose(...d.key.split('-').map(Number));break;
+    case 'cycle':selectCycle(i);break;
+    case 'page':moveTo(i);break;
+    case 'back':moveTo(slide-1);break;
+    case 'forward':moveTo(slide+1);break;
+    case 'swap':if(!history)chooseSwap(i);break;
+    case 'choose':if(!history){
+      log().chosen[d.base]=+d.id;reconcile(plan(),log());closeModal();changed();save();render();
+    }break;
+    case 'partial':dialog('Skip the remaining sets?',`<p>Only the sets with valid entries will count toward progress.</p><div class="row"><button class="secondary" data-act="close">Cancel</button><button class="primary" data-act="skip">Skip remaining</button></div>`);break;
+    case 'skip':if(!history){log().finished=true;log().completedOn=cal.stamp();changed();closeModal();resume()}break;
     case 'close':closeModal();break;
     case 'guide':guide();break;
     case 'settings':settings();break;
+    case 'repeat':if(!history)repeatDialog();break;
+    case 'confirmRepeat':if(!history)switchCycle(true);break;
     case 'export':exportLog();break;
     case 'restore':$('#restore').click();break;
-    case 'replace':if(pending){state=pending;blocked=false;pending=null;closeModal();goToday();toast('Backup restored')}break;
+    case 'replace':if(pending)switchCycle(false);break;
     case 'filter':filter=d.group;render();break;
   }
 });
 window.addEventListener('online',alerts);
 window.addEventListener('offline',alerts);
+window.addEventListener('pagehide',settle);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)settle()});
 window.addEventListener('storage',e=>{
   if(e.key===key&&e.newValue){
     try{
-      const {week,day}=state;
-      state=validate(JSON.parse(e.newValue));
-      state.week=week;state.day=day;
-
-      render()
+      const newer=validate(JSON.parse(e.newValue));
+      if(dirty||OCR.pending||Ink.busy()||writing){
+        blocked=true;alerts();toast('Another tab changed your log. Reload before editing.');return;
+      }
+      OCR.reset();state=newer;history=null;
+      const t=cal.today(state);
+      state.week=t.week;state.day=t.day;slide=0;render();
     }catch{toast('Another tab changed your log. Reload to review.')}
   }
 });
 mod.addEventListener('click',e=>{if(e.target===mod){const r=mod.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal()}});
-goToday();
-window.addEventListener('pageshow',dateChanged);
-document.addEventListener('visibilitychange',dateChanged);
-document.addEventListener('focusout',()=>setTimeout(dateChanged,0));
-setInterval(dateChanged,15000);
+resume();
 if('serviceWorker' in navigator&&location.protocol!=='file:'){
   navigator.serviceWorker.register('./sw.js',{scope:'./'}).catch(()=>toast('Offline setup failed. Reconnect and reload to retry.'));
 }

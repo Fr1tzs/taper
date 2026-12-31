@@ -59,11 +59,11 @@ function digit(g){
   }
   return String(probs.indexOf(Math.max(...probs)));
 }
-function read(strokes,weight){
+function read(strokes,weight,minHeight=65){
   if(!strokes.length||!window.DigitModel)return '';
   const parts=strokes.map(bounds).sort((a,b)=>a.l-b.l);
   const height=Math.max(...parts.map(g=>g.h)),base=Math.max(...parts.map(g=>g.b));
-  if(height<65)return '';
+  if(height<minHeight)return '';
   const groups=[];
   for(const g of parts){
     const last=groups.at(-1);
@@ -168,7 +168,7 @@ function bind(canvas,strokes,options) {
     redraw,
     undo(){if(!locked){strokes.pop();change()}},
     clear(){if(!locked){strokes.length=0;change()}},
-    cancel(){if(frame)cancelAnimationFrame(frame);frame=0;stroke=null;active=null;start=null;redraw()}
+    cancel(repaint=true){if(frame)cancelAnimationFrame(frame);frame=0;stroke=null;active=null;start=null;if(repaint)redraw()}
   };
   pads.set(canvas,api);observer.observe(canvas);redraw();
   if(locked)return api;
@@ -194,6 +194,7 @@ function bind(canvas,strokes,options) {
     // Finger input scrolls or opens the keyboard. Ignore additional palm
     // contacts while the pen is active. A mouse can also draw or click.
     if(e.pointerType==='touch')return;
+    options.begin?.();
     origin=canvas.getBoundingClientRect();
     stroke=[];sample(e);drawNext();
   });
@@ -215,15 +216,16 @@ function bind(canvas,strokes,options) {
   });
   function end(e){
     if(!start||e.pointerId!==start.id)return;
-    if(e.type==='pointercancel'){api.cancel();return}
+    if(e.type==='pointercancel'){api.cancel();options.interrupted?.();return}
     if(!stroke&&start.moved&&e.type==='pointerup'&&e.timeStamp-start.at<65&&Math.abs(start.speed)>.25)coast(start.speed);
     if(stroke&&e.type==='pointerup')sample(e);
     const wasTap=!start.moved&&!api.pen;
     const s=stroke;
-    api.cancel();
-    if(wasTap&&tap){tap();return}
+    // A finger swipe and a committed stroke both avoid an extra full-canvas paint.
+    api.cancel(false);
+    if(wasTap&&tap){if(s)redraw();tap();return}
     if(!s?.length)return;
-    if(strokes.length>=(notes?3000:48)){options.limit?.();return}
+    if(strokes.length>=(notes?3000:48)){redraw();options.interrupted?.();options.limit?.();return}
     strokes.push(simplify(s,notes?1.25:5));
     change();
   }
