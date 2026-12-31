@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const finishRotation = require('./support/advance.js');
 const { Program, Tracker, LogData } = require('./support/load.js')();
 const bench = Program.getSession(1, 0).slots[0];
 const sets = (lb, reps = 12) => [0, 1].map(() => ({ w: String(lb), r: String(reps), done: true }));
@@ -65,7 +66,7 @@ test('a permitted bodyweight split squat, neck holds and additional sets retain 
   assert.equal(Tracker.progression(bench, sets(20), [sets(20)[0]], 2, elite).kind, 'build');
   assert.equal(advice(20, 11).kind, 'hold');
 });
-test('legacy logs default to Elite while explicit custom steps survive repeat and restore', () => {
+test('legacy logs default to Elite while explicit custom steps survive advancement and restore', () => {
   assert.equal(Tracker.fresh().equipment, 'elite');
   for (const increment of [undefined, null, 2.5, 5]) {
     const legacy = { ...Tracker.fresh(), increment };
@@ -75,7 +76,7 @@ test('legacy logs default to Elite while explicit custom steps survive repeat an
     assert.match(advice(20, 12, active).text, /25 lb \(\+25%\)/);
   }
   const custom = { ...Tracker.fresh(), equipment: 'custom', increment: 2.5 };
-  const state = Tracker.repeat(custom, 'archive-one');
+  const state = finishRotation(Tracker, custom, 'archive-one');
   assert.equal(state.equipment, 'custom');
   const { active } = LogData.parseBackup({
     format: 'taper-cycles-v1',

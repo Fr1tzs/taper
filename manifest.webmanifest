@@ -1,7 +1,7 @@
 {
   "name": "Taper — Training Log",
   "short_name": "Taper",
-  "description": "Your eight-week dumbbell training log",
+  "description": "Your ongoing dumbbell training log",
   "start_url": "./",
   "scope": "./",
   "id": "./",

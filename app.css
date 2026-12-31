@@ -240,34 +240,32 @@ svg {
 .tracking .panel {
   min-width: 0;
 }
-.matrix {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 6px;
-  align-items: center;
-  text-align: center;
-  margin: 20px 0 12px;
+.historyNav {
+  gap: 8px;
+  margin: 0 0 16px;
+  flex-wrap: wrap;
 }
-.matrix span,
-.matrix b {
-  font-size: 16px;
-  color: var(--soft);
+.sessionList {
+  margin-top: 16px;
 }
-.matrix button {
-  background: #f1f2ef;
-  min-height: 52px;
-  font-size: 18px;
-}
-.matrix .picked {
-  box-shadow: inset 0 0 0 2px var(--hot);
-}
-.matrix .underway {
-  background: var(--peach);
-  color: var(--deep);
-}
-.matrix .achieved {
-  background: #d5f2dd;
+.sessionList .past.achieved svg {
   color: var(--green);
+  stroke-width: 3;
+}
+.sessionList small {
+  font-size: 14px;
+  display: block;
+  color: var(--soft);
+  font-weight: 500;
+}
+.restHint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--soft);
+  font-size: 17px;
 }
 .past {
   width: 100%;
@@ -402,8 +400,6 @@ button {
   height: 25px;
 }
 .top,
-.route,
-.weekbar,
 .letters,
 nav,
 .liftHead,
@@ -419,7 +415,6 @@ nav,
   align-items: center;
 }
 .top,
-.route,
 .noteActions,
 .modalHead,
 .pageTitle {
@@ -449,30 +444,17 @@ nav [aria-current='page'] svg {
 nav button[aria-current='false'] {
   color: #505556;
 }
-.weekbar,
 .letters {
   gap: 3px;
 }
-.weekbar strong,
-.letters strong {
-  font-size: 17px;
-  margin-right: 11px;
-  letter-spacing: -0.03em;
-}
-.weekbar button,
 .letters button {
   width: clamp(44px, 4.2vw, 56px);
   min-height: 48px;
   font-size: 19px;
   position: relative;
-  color: #676b70;
+  color: #52565c;
   letter-spacing: -0.03em;
 }
-.weekbar button[aria-pressed='true'] {
-  color: var(--deep);
-  font-weight: 800;
-}
-.weekbar button[aria-pressed='true']:after,
 .letters button[aria-pressed='true']:after {
   content: '';
   position: absolute;
@@ -483,15 +465,10 @@ nav button[aria-current='false'] {
   border-radius: 10px;
   background: var(--hot);
 }
-.route {
-  border-top: 1px solid var(--rule);
-  padding: 0 var(--edge);
-  min-height: 54px;
-  gap: 12px;
-}
-.letters button {
-  color: #52565c;
-  font-size: 21px;
+.letters button[data-d='6'] {
+  width: auto;
+  padding: 0 11px;
+  font-size: 17px;
 }
 .letters .completed {
   color: var(--green);
@@ -674,6 +651,46 @@ nav button[aria-current='false'] {
 }
 .pad input:focus-visible {
   outline: none;
+}
+.lastValue {
+  position: absolute;
+  top: 10px;
+  left: 14px;
+  font-size: 16px;
+  color: #69737a;
+  letter-spacing: 0;
+  font-weight: 550;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.holdTip {
+  text-transform: none;
+  font-size: 14px;
+  letter-spacing: 0;
+  font-weight: 550;
+  color: #616d69;
+}
+.pad.holding::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: #cfefdf;
+  border-right: 3px solid #50a780;
+  transform-origin: left center;
+  pointer-events: none;
+  animation: fillWeight var(--hold-time) linear both;
+}
+@keyframes fillWeight {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.pad.holding .ghost:not([hidden]) {
+  color: var(--green);
 }
 .ghost:not([hidden]) {
   position: absolute;
@@ -917,6 +934,9 @@ nav button[aria-current='false'] {
 .position button[aria-current].filled {
   background: var(--green);
 }
+.workout .deck:only-child .notes {
+  padding-bottom: calc(12px + var(--safeB));
+}
 .notes {
   height: 100%;
   padding: 12px var(--edge);
@@ -1010,7 +1030,6 @@ textarea {
   .icon:enabled:hover,
   .filters button[aria-pressed='false']:hover,
   .past:hover,
-  .weekbar button:hover,
   .letters button:hover {
     background: #f3f4f1;
   }
@@ -1042,13 +1061,8 @@ textarea {
   }
 }
 @media (max-width: 945px) {
-  .weekbar,
   .letters {
     gap: 0;
-  }
-  .weekbar strong,
-  .letters strong {
-    margin-right: 6px;
   }
   nav {
     gap: 1px;
@@ -1099,13 +1113,12 @@ textarea {
     flex-wrap: wrap;
     gap: 0;
   }
-  .weekbar {
+  .letters {
     order: 4;
     flex: 1 0 100%;
     justify-content: space-between;
     border-top: 1px solid var(--rule);
   }
-  .weekbar button,
   .letters button {
     height: 44px;
     min-height: 44px;
@@ -1114,30 +1127,23 @@ textarea {
     flex: 1;
     font-size: 17px;
   }
-  .weekbar strong,
-  .letters strong {
-    font-size: 15px;
-  }
   nav button span {
     display: none;
   }
-  .letters {
-    flex: 1;
+  .letters button[data-d='6'] {
+    flex: 0 0 auto;
+    font-size: 15px;
+    padding-inline: 5px;
   }
-  .route {
-    min-height: 46px;
-    gap: 6px;
-    flex-wrap: wrap;
+  .lastValue {
+    font-size: 12px;
+    top: 5px;
+    left: 7px;
   }
-  .status {
-    display: none;
+  .setlabels .holdTip {
+    font-size: 11px;
   }
-  .status:has(button) {
-    display: block;
-    width: 100%;
-    text-align: center;
-  }
-  .status button {
+  .restHint {
     font-size: 15px;
   }
   .lift {
@@ -1236,17 +1242,6 @@ textarea {
   .panel {
     padding: 14px;
   }
-  .matrix {
-    gap: 3px;
-  }
-  .matrix button {
-    min-height: 45px;
-    font-size: 15px;
-  }
-  .matrix span,
-  .matrix b {
-    font-size: 13px;
-  }
   .past {
     font-size: 14px;
     gap: 10px;
@@ -1268,9 +1263,6 @@ textarea {
 @media (max-height: 800px) and (min-width: 701px) {
   .top {
     height: 55px;
-  }
-  .route {
-    min-height: 49px;
   }
   .liftHead {
     padding-block: 10px;

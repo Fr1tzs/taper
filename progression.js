@@ -21,7 +21,7 @@
     return result('check', prefix + ' Elite EXP settings · ' + available + ' per dumbbell.');
   }
   const breakDays = 14;
-  const result = (kind, text) => ({ kind, text });
+  const result = (kind, text, load) => (load === undefined ? { kind, text } : { kind, text, load });
   const validIncrement = (step) =>
     Number.isFinite(step) && step >= 0.01 && step <= 10 && Number(step.toFixed(2)) === step;
   const harder = {
@@ -134,13 +134,14 @@
     if (sets.some((row) => Number(row.r) < s.min)) {
       return result(
         'hold',
-        `${when} · Use ${base} lb for all sets. Rebuild to ${s.max + step.extra} clean reps before retrying ${step.next} lb.`
+        `${when} · Use ${base} lb for all sets. Rebuild to ${s.max + step.extra} clean reps before retrying ${step.next} lb.`,
+        base
       );
     }
     const advance = count === sets.length && repeated(s, visits, s.min);
     const heavyCount = advance ? heavy + 1 : Math.min(heavy, count - 1);
     if (heavyCount < 1)
-      return result('hold', `${when} · Use ${base} lb while adjusting to the new set count.`);
+      return result('hold', `${when} · Use ${base} lb while adjusting to the new set count.`, base);
     return stagedPlan(
       when,
       step,
@@ -285,7 +286,11 @@
       );
     }
     if (low && elite && weight === minimum)
-      return result('hold', '5 lb is the lightest setting. Try fewer clean reps or an easier variation.');
+      return result(
+        'hold',
+        '5 lb is the lightest setting. Try fewer clean reps or an easier variation.',
+        minimum
+      );
     if (low && elite)
       return result(
         'hold',
@@ -294,10 +299,15 @@
           eliteLoads[eliteLoads.indexOf(weight) - 1] +
           ' lb each to reach ' +
           s.min +
-          ' clean reps.'
+          ' clean reps.',
+        eliteLoads[eliteLoads.indexOf(weight) - 1]
       );
     if (low)
-      return result('hold', when + ' · Try a lighter weight to reach ' + s.min + ' clean reps per set.');
+      return result(
+        'hold',
+        when + ' · Try a lighter weight to reach ' + s.min + ' clean reps per set.',
+        lighter(weight, options)
+      );
     if (count > expected)
       return result('volume', when + ' · Keep ' + weight + ' lb while you build to ' + count + ' sets.');
 
@@ -347,8 +357,51 @@
     if (extra && count > 1) return stagedPlan(when, step, weight, 1, count, s, 'Try');
     return result(
       'increase',
-      `${when} · Try ${step.next} lb each (${step.label}) on all sets if you had clean reps in reserve.`
+      `${when} · Try ${step.next} lb each (${step.label}) on all sets if you had clean reps in reserve.`,
+      step.next
     );
   }
-  Object.assign(window.Tracker, { progression, validIncrement, weightStep, plannedChanges });
+  function lighter(weight, options) {
+    if (options.equipment === 'elite') {
+      const i = eliteLoads.indexOf(weight);
+      return i < 0 ? null : eliteLoads[Math.max(0, i - 1)];
+    }
+    if (!validIncrement(options.increment) || options.increment >= weight) return null;
+    return Number((weight - options.increment).toFixed(6));
+  }
+
+  // Recommendations come from the previous visit only. Completing a set must
+  // never move the suggested weight mid-lift or count a hint as recorded data.
+  function recommendedWeights(s, sessions, options = {}) {
+    const none = Array(s.sets).fill(null);
+    const rows = sessions[0]?.rows;
+    if (!weighted(s.id) || !rows?.length) return none;
+    const { equipment, increment, today } = options;
+    const advice = progression(s, rows, [], s.sets, { equipment, increment, today, sessions });
+    if (advice.kind === 'check' || advice.kind === 'mixed') return none;
+    const known = Array.from(rows, (r) => {
+      if (!r?.done || !validRow(s, r)) return null;
+      const lb = pounds(r);
+      return lb <= limit ? lb : null;
+    });
+    if (known.some((lb, i) => lb === null && rows[i]?.done)) return none;
+    if (advice.plan) return advice.plan.slice();
+    if (advice.load !== undefined) return none.fill(advice.load);
+    if (advice.kind === 'increase') return none; // Unknown custom step
+    const same = known.every((lb) => lb !== null && lb === known[0]);
+    if (advice.kind === 'return') {
+      const loads = known.filter((lb) => lb !== null);
+      if (!loads.length) return none;
+      const least = Math.min(...loads);
+      return none.fill(least === 0 ? 0 : lighter(least, options));
+    }
+    return none.map((_, i) => (same ? known[0] : (known[i] ?? null)));
+  }
+  Object.assign(window.Tracker, {
+    progression,
+    validIncrement,
+    weightStep,
+    plannedChanges,
+    recommendedWeights,
+  });
 })();

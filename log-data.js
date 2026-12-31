@@ -4,6 +4,30 @@
   const { Tracker } = window;
   const { validRow, fresh } = Tracker;
   const cal = window.TrainingCalendar;
+  // Existing backups address a workout by its numbered pass and letter.
+  // Account for earlier completed passes exactly once when upgrading a repeat.
+  function migrateRotation(v) {
+    const position = cal.inferRotation(v);
+    const offset = Math.floor(v.archives.reduce((n, a) => n + a.workouts, 0) / 6);
+    if (!cal.validRound(position + offset)) throw Error('Invalid rotation');
+    v.rotation = position + offset;
+    if (!offset) return;
+    const moved = {};
+    const shift = (key) => {
+      const [w, d] = key.split('-').map(Number);
+      if (!cal.validRound(w + offset)) throw Error('Invalid rotation');
+      return w + offset + '-' + d;
+    };
+    for (const [key, l] of Object.entries(v.logs)) {
+      if (l.finished || cal.hasWork(l)) l.template = Number(key.split('-')[0]);
+      moved[shift(key)] = l;
+    }
+    v.logs = moved;
+    for (const field of ['active', 'lastFinished']) if (v[field]) v[field] = shift(v[field]);
+    v.week += offset;
+    v.dates = Object.fromEntries(Object.entries(v.dates).map(([n, date]) => [Number(n) + offset, date]));
+  }
+
   function validate(v) {
     const ok = (cond) => {
       if (!cond) throw Error('Invalid Taper backup');
@@ -12,6 +36,7 @@
     const time = (n) => Number.isFinite(n) && n >= 0 && n < 9e15;
     ok(obj(v) && v.version === 1 && obj(v.logs) && obj(v.dates));
     getSession(v.week, v.day);
+    ok(cal.validRound(v.week) && (v.rotation === undefined || cal.validRound(v.rotation)));
     v.archives ??= [];
     v.carry ??= {};
     v.trends ??= {};
@@ -66,14 +91,19 @@
     if (v.anchor !== undefined) ok(cal.validDate(v.anchor));
 
     for (const field of ['active', 'lastFinished'])
-      if (v[field] !== undefined) ok(typeof v[field] === 'string' && /^[1-8]-[0-6]$/.test(v[field]));
+      if (v[field] !== undefined) ok(cal.validKey(v[field]));
     delete v.auto;
     delete v.rest;
     for (const [w, date] of Object.entries(v.dates))
-      ok(/^[1-8]$/.test(w) && typeof date === 'string' && (!date || /^\d{4}-\d{2}-\d{2}$/.test(date)));
+      ok(
+        String(Number(w)) === w &&
+          cal.validRound(Number(w)) &&
+          typeof date === 'string' &&
+          (!date || /^\d{4}-\d{2}-\d{2}$/.test(date))
+      );
     for (const [k, l] of Object.entries(v.logs)) {
       ok(
-        /^[1-8]-[0-6]$/.test(k) &&
+        cal.validKey(k) &&
           obj(l) &&
           obj(l.entries) &&
           obj(l.chosen) &&
@@ -98,7 +128,8 @@
       )
         l.completedOn = cal.stamp(new Date(l.finished));
       if (l.noteInk !== undefined) ok(window.Ink.valid(l.noteInk, true));
-      const p = getSession(...k.split('-').map(Number));
+      if (l.template !== undefined) ok(cal.validRound(l.template));
+      const p = getSession(...k.split('-').map(Number), l);
       for (const [sid, n] of Object.entries(l.chosen))
         ok(p.slots.some((s) => String(s.id) === sid && [s, ...s.alternatives].some((a) => a.id === n)));
       for (const [id, rows] of Object.entries(l.entries)) {
@@ -124,12 +155,15 @@
       // Preserve explicit partial finishes and never infer a historical date.
       if (!l.finished && p.slots.length && Tracker.done(p, l) === Tracker.total(p, l)) l.finished = true;
     }
+    if (v.rotation === undefined) migrateRotation(v);
     return v;
   }
 
   function validateCycle(record, index) {
     if (record?.cycle !== index + 1) throw Error('Wrong cycle');
     validate({ ...fresh(), logs: record.logs, carry: record.carry || {} });
+    record.rotation ??= cal.loggedSlots(record.logs).at(-1)?.week || 1;
+    if (!cal.validRound(record.rotation)) throw Error('Invalid archive');
     return record;
   }
 

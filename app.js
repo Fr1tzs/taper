@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const { days, exercises: moves, getSession } = window.Program;
+  const { exercises: moves, getSession } = window.Program;
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => [...document.querySelectorAll(s)];
   const mod = $('#modal');
@@ -55,16 +55,13 @@
   const OCR = recognitionQueue(650);
   const view = () => history || state;
   const current = () => idOf(view().week, view().day);
-  const cycle = () => history?.cycle || state.archives.length + 1;
   const log = () => (view().logs[current()] ??= emptyLog());
-  const plan = () => getSession(view().week, view().day);
-  const slotName = (w, d) =>
-    d === 6
-      ? getSession(w, d).optional
-        ? 'Light legs & abs'
-        : 'Recovery'
-      : ['Push', 'Legs', 'Pull & neck'][d % 3];
-  const title = () => `Workout ${cal.letter(view().day)} · ${slotName(view().week, view().day)}`;
+  const plan = () => getSession(view().week, view().day, log());
+  const slotName = (d) => (d === 6 ? 'Recovery' : ['Push', 'Legs', 'Pull & neck'][d % 3]);
+  const dayTitle = (d) => (d === 6 ? 'Recovery' : 'Workout ' + cal.letter(d));
+  const title = () => dayTitle(view().day);
+  const readyForA = () =>
+    !history && view().week === state.rotation && view().day === 6 && cal.today(state).day === 6;
   function toast(t) {
     const box = $('#toast');
     box.textContent = t;
@@ -123,7 +120,7 @@
   // No weekday, date changes or start button determine program position.
   function choose(w, d) {
     settle();
-    const p = getSession(w, d);
+    const p = getSession(w, d, view().logs[idOf(w, d)]);
     view().week = w;
     view().day = d;
     const l = log();
@@ -140,21 +137,20 @@
     choose(t.week, t.day);
   }
   function header() {
-    const t = cal.today(view()),
-      { week, day } = view();
+    const { week, day } = view();
     const brand = `<button class="brand" aria-label="Taper workout" data-act="Workout"><svg width="34" height="34" viewBox="0 0 41 40" aria-hidden="true">${Glyphs.brand}</svg>TAPER</button>`;
-    const weeks =
-      tab !== 'Workout'
-        ? ''
-        : `<div class="weekbar" role="group" aria-label="Training week"><strong>Week</strong>
-    ${Array.from({ length: 8 }, (_, i) => `<button data-act="week" data-w="${i + 1}" aria-label="Week ${i + 1}" aria-pressed="${week === i + 1}">${i + 1}</button>`).join('')}</div>`;
     const letters =
       tab !== 'Workout'
         ? ''
-        : `<div class="route"><div class="letters" role="group" aria-label="Workout"><strong>Workout</strong>
-    ${days.map((_, i) => `<button data-act="day" data-d="${i}" aria-label="Workout ${cal.letter(i)}, ${slotName(week, i)}" aria-pressed="${day === i}" class="${view().logs[idOf(week, i)]?.finished ? 'completed' : ''}">${cal.letter(i)}</button>`).join('')}</div>
-    <div class="status" id="status">${statusText(t)}</div></div>`;
-    $('#header').innerHTML = `<div class="wrap top">${brand}${weeks}
+        : `<div class="letters" role="group" aria-label="Workout">
+      ${cal
+        .rotationSlots(week)
+        .map(
+          ({ day: i, key }) =>
+            `<button data-act="day" data-d="${i}" aria-label="${i === 6 ? 'Recovery' : dayTitle(i) + ', ' + slotName(i)}" aria-pressed="${day === i}" class="${view().logs[key]?.finished ? 'completed' : ''}">${cal.letter(i)}</button>`
+        )
+        .join('')}</div>`;
+    $('#header').innerHTML = `<div class="wrap top">${brand}${letters}
     <nav>${[
       ['Workout', 'Dumbbell'],
       ['Progress', 'ChartNoAxesColumn'],
@@ -165,16 +161,16 @@
         ([a, icon]) =>
           `<button data-act="${a}" aria-label="${a}" aria-current="${tab === a ? 'page' : 'false'}">${ico(icon, 23)}<span>${a}</span></button>`
       )
-      .join('')}${label('Settings', 'settings', 'Settings')}</nav></div>
-    ${letters}`;
+      .join('')}${label('Settings', 'settings', 'Settings')}</nav></div>`;
   }
-  function statusText(next = cal.today(view())) {
+  function statusText() {
     if (history)
-      return `<button data-act="Workout">Cycle ${cycle()} · Read only ${ico('ArrowRight', 17)} Current</button>`;
-    if (next.complete) return `<button data-act="repeat">${ico('Repeat2', 19)}Repeat program</button>`;
+      return `<button data-act="Workout" aria-label="Read only. Return to current workout">Current ${ico('ArrowRight', 17)}</button>`;
+    const next = cal.today(state);
     if (current() !== next.key)
-      return `<button data-act="Workout">${log().finished ? 'Saved · ' : ''}Next · W${next.week} ${cal.letter(next.day)} ${ico('ArrowRight', 18)}</button>`;
-    return `Cycle ${cycle()} <span>·</span> ${slotName(view().week, view().day)}`;
+      return `<button data-act="Workout">${next.day === 6 ? 'Recovery' : 'Next · ' + cal.letter(next.day)} ${ico('ArrowRight', 17)}</button>`;
+    const n = plan().slots.length;
+    return slide === n ? title() : slide === n - 1 ? 'Notes' : 'Swipe left';
   }
   const video = (id) =>
     `<button type="button" class="demo" data-video="${id}" aria-label="Watch ${esc(moves[id].name)} demo">${ico('CirclePlay', 19)}<span>Demo</span></button>`;
@@ -231,14 +227,16 @@
     const prev = sessions[0]?.rows || [];
     adviceContext =
       !history && w ? { s, prev, sessions, nextSets: Tracker.nextSetCount(view(), s) } : null;
+    if (adviceContext) adviceContext.weights = Tracker.recommendedWeights(s, sessions, state);
     const rows = Array.from({ length: s.sets }, (_, j) => {
       const r = entry(l, s.id, j);
       function pad(f, what) {
         const text = m.name + ' set ' + (j + 1) + ' ' + what;
-        const hint = prev[j]?.done ? prev[j][f] : '';
+        const last = prev[j]?.done ? prev[j][f] : '';
         return `<div class="pad">
-        ${hint ? `<span class="ghost" aria-hidden="true" hidden>${esc(hint)}</span>` : ''}
-        <input aria-label="${text}" ${hint ? `aria-description="Last time, ${esc(hint)}"` : ''} data-field="${f}" data-id="${s.id}" data-row="${j}" inputmode="${f === 'w' ? 'decimal' : 'numeric'}" autocomplete="off" spellcheck="false" maxlength="${f === 'w' ? 6 : 3}" value="${esc(r?.[f])}" ${history ? 'readonly' : ''}>
+        ${last ? `<small class="lastValue" aria-hidden="true">Last ${esc(last)}</small>` : ''}
+        ${!history && f === 'w' ? '<span class="ghost" aria-hidden="true" hidden></span>' : ''}
+        <input aria-label="${text}" data-field="${f}" data-id="${s.id}" data-row="${j}" inputmode="${f === 'w' ? 'decimal' : 'numeric'}" autocomplete="off" spellcheck="false" maxlength="${f === 'w' ? 6 : 3}" value="${esc(r?.[f])}" ${history ? 'readonly' : ''}>
         <canvas class="digits" aria-hidden="true"></canvas>
         ${!history && f === 'w' && j ? '<small class="fromFirst" hidden>From set 1</small>' : ''}
         <button type="button" class="reading" ${history ? 'disabled' : ''}></button>
@@ -251,7 +249,7 @@
     <div class="liftHead"><div class="liftName"><h1>${m.name}</h1>
       <div class="target">${s.sets} sets × ${reps(s)} <span>·</span> ${plan().effort}${plan().optional ? ' · Optional' : ''}</div></div>
       ${!history && base.alternatives.length ? label('Swap ' + m.name, 'swap', 'ArrowLeftRight', `data-i="${i}"`) : ''}${video(s.id)}</div>
-    <div class="setlabels"><span>Set</span>${w ? '<span>Lbs each</span>' : ''}<span>${sec ? 'Sec' : 'Reps'}${s.side ? ' / ' + s.side : ''}</span></div>
+    <div class="setlabels"><span>Set</span>${w ? '<span>Lbs each' + (adviceContext ? '<span class="holdTip"' + (adviceContext.weights.some((v) => v !== null) ? '' : ' hidden') + '> · Hold to use</span>' : '') + '</span>' : ''}<span>${sec ? 'Sec' : 'Reps'}${s.side ? ' / ' + s.side : ''}</span></div>
     ${rows}
     ${adviceContext ? '<div class="adviceRow"><div id="advice" role="status" aria-live="polite"></div><button type="button" class="applyPlan" data-act="applyPlan" hidden></button></div>' : ''}
   </article>`;
@@ -261,7 +259,7 @@
       l = log();
     updateAdvice();
     const el = $('#setStatus');
-    if (el) el.textContent = done(p, l) + ' / ' + total(p, l) + ' sets';
+    if (el && !history && p.slots.length) el.textContent = done(p, l) + ' / ' + total(p, l) + ' sets';
     const day = $('.letters [aria-pressed=true]');
     day?.classList.toggle('completed', !!l.finished);
     const status = $('#status');
@@ -277,12 +275,12 @@
   // Update just the other weight inputs. Rebuilding the sheet here would
   // interrupt a Pencil stroke, discard focus and reset pending recognition.
   const weightFields = new Map();
-  function updateRow(d, value, ink, typing = false) {
+  function updateRow(d, value, ink, typing = false, suggested) {
     const l = log(),
       list = (l.entries[d.id] ??= []);
     const p = plan(),
       s = getSlot(p.slots[slide], l);
-    Tracker.editSet(s, list, Number(d.row), d.field, value, ink, typing);
+    Tracker.editSet(s, list, Number(d.row), d.field, value, ink, typing, suggested);
     if (value || ink?.length) {
       state.active = current();
       l.workedOn = cal.stamp();
@@ -304,8 +302,9 @@
       erase = pad.querySelector('[data-act=erase]');
     const strokes = entry(log(), d.id, d.row)?.ink?.[f] || [];
     const hint = pad.querySelector('.ghost');
+    const last = pad.querySelector('.lastValue');
     const source = pad.querySelector('.fromFirst');
-    if (source)
+    if (hint)
       weightFields.set(d.row, () => {
         if (pendingRead || pad.classList.contains('drawing') || field === document.activeElement) return;
         field.value = entry(log(), d.id, d.row)?.w || '';
@@ -322,17 +321,21 @@
           !strokes.length;
         source.hidden = !shown;
         pad.classList.toggle('inherited', shown);
-        if (shown) field.setAttribute('aria-description', 'Weight copied from set 1. Edit to override.');
-        else if (hint) field.setAttribute('aria-description', 'Last time, ' + hint.textContent);
-        else field.removeAttribute('aria-description');
       }
-      if (hint)
-        hint.hidden = !!(
-          field.value ||
-          strokes.length ||
-          pendingRead ||
-          field === document.activeElement
-        );
+      const details = [];
+      if (last) details.push(last.textContent + '.');
+      if (source && !source.hidden) details.push('Weight copied from set 1. Edit to override.');
+      if (hint) {
+        const value = adviceContext.weights[d.row];
+        hint.textContent = value === null ? '' : String(value);
+        hint.hidden =
+          value === null ||
+          !!(field.value || strokes.length || pendingRead || field === document.activeElement);
+        if (value !== null && !field.value && !strokes.length)
+          details.push(`Suggested ${value} lb. Hold or press Enter to use.`);
+      }
+      if (details.length) field.setAttribute('aria-description', details.join(' '));
+      else field.removeAttribute('aria-description');
       pad.classList.toggle('written', !!strokes.length);
       if (erase) erase.disabled = !strokes.length && !field.value;
       reading.textContent = pendingRead ? '…' : field.value || '?';
@@ -358,7 +361,41 @@
       updateRow(d, field.value, strokes);
       sync();
     }
+    function canAccept() {
+      return !!(
+        hint &&
+        hint.textContent &&
+        !history &&
+        !blocked &&
+        !writing &&
+        !pendingRead &&
+        !strokes.length &&
+        !field.value &&
+        !entry(log(), d.id, d.row)?.w &&
+        canvas.isConnected &&
+        canMove()
+      );
+    }
+    function accept() {
+      if (!canAccept()) return;
+      drag = null;
+      field.value = hint.textContent;
+      updateRow(d, field.value, undefined, false, adviceContext.weights);
+      sync();
+      save();
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+        pad.animate([{ backgroundColor: '#b8e5d1' }, { backgroundColor: 'transparent' }], {
+          duration: 290,
+          easing: 'ease-out',
+        });
+    }
     const ink = Ink.bind(canvas, strokes, {
+      canHold: () => canAccept() && !hint.hidden,
+      holding(on, duration) {
+        if (on) pad.style.setProperty('--hold-time', duration + 'ms');
+        pad.classList.toggle('holding', on);
+      },
+      accept,
       locked: !!history,
       tap: type,
       limit: () => toast('Clear this field before writing more.'),
@@ -415,6 +452,7 @@
     field.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
+        if (!edited && canAccept()) accept();
         field.blur();
       }
     });
@@ -471,35 +509,39 @@
     });
   }
   function notes(l) {
-    const t = cal.today(view()),
-      p = plan();
+    const p = plan();
     const review = !p.slots.length
       ? `<div class="reflections">${['Which lift felt easier?', 'Any lingering soreness?', 'What will you adjust?'].map((q, i) => `<label>${q}<textarea data-ref="${i}" rows="1" maxlength="4000" ${history ? 'readonly' : ''}>${esc(l.reflection[i])}</textarea></label>`).join('')}</div>`
       : '';
     const advance = history
       ? ''
-      : t.complete
-        ? `<button class="primary" data-act="repeat">Repeat program</button>`
+      : readyForA()
+        ? `<button class="primary" data-act="advance">Next workout · A ${ico('ArrowRight')}</button>`
         : l.finished || view().day === 6
-          ? `<button class="primary" data-act="Workout">Next workout ${ico('ArrowRight')}</button>`
+          ? `<button class="primary" data-act="Workout">${cal.today(state).day === 6 ? 'Recovery' : 'Next workout'} ${ico('ArrowRight')}</button>`
           : done(p, l)
             ? `<button class="secondary" data-act="partial">Skip remaining sets</button>`
             : '';
+    const recovery =
+      !p.slots.length && !history
+        ? `<div class="restHint"><span>${readyForA() ? 'A–F complete. Take the time you need. Start A when you’re ready.' : 'Rest as long as you need. Your next workout is saved.'}</span>${advance}</div>`
+        : '';
     return `<section class="notes"><div class="noteTools"><h2>${p.slots.length ? 'Session notes' : 'Recovery & notes'}</h2>
     ${history ? '' : `<button id="undoNote">${ico('RotateCcw')}Undo</button><button id="clearNote">${ico('Trash2')}Clear</button>`}</div>
-    ${review}<canvas id="notePaper" aria-label="Handwritten session notes"></canvas>
+    ${history && !p.slots.length ? '<div class="restHint">Read only <button class="secondary" data-act="Workout">Current workout</button></div>' : recovery}${review}<canvas id="notePaper" aria-label="Handwritten session notes"></canvas>
     <textarea maxlength="4000" aria-label="Session notes" data-notes rows="2" placeholder="Type a note…" ${history ? 'readonly' : ''}>${esc(l.notes)}</textarea>
-    <div class="noteActions"><button data-act="guide">${ico('BookOpen')}Program guide</button>${advance}</div></section>`;
+    <div class="noteActions"><button data-act="guide">${ico('BookOpen')}Program guide</button>${recovery ? '' : advance}</div></section>`;
   }
   function workout() {
     const p = plan(),
       l = log(),
       n = p.slots.length;
     slide = Math.min(n, Math.max(0, slide));
-    return `<div class="deck"><div class="sheet">${slide < n ? sheet(p.slots[slide], slide, l) : notes(l)}</div></div>
-    <div class="pager">
+    const deck = `<div class="deck"><div class="sheet">${slide < n ? sheet(p.slots[slide], slide, l) : notes(l)}</div></div>`;
+    if (!n) return deck;
+    return `${deck}<div class="pager">
       ${label('Previous exercise', 'back', 'ChevronLeft', slide === 0 ? 'disabled' : '')}
-      <span id="setStatus">${n ? done(p, l) + ' / ' + total(p, l) + ' sets' : 'Recovery'}</span>
+      <span id="setStatus">${history ? 'Read only' : done(p, l) + ' / ' + total(p, l) + ' sets'}</span>
       <div class="position">${activeSlots(p, l)
         .map(
           (s, i) =>
@@ -507,7 +549,7 @@
         )
         .join('')}
       <button data-act="page" data-i="${n}" aria-label="Session notes" ${slide === n ? 'aria-current="step"' : ''}>${ico('NotebookPen', 22)}</button></div>
-      <span class="nextLabel">${slide === n ? title() : slide === n - 1 ? 'Notes' : 'Swipe left'}</span>
+      <span id="status" class="nextLabel status">${statusText()}</span>
       ${label('Next exercise', 'forward', 'ChevronRight', slide === n ? 'disabled' : '')}
     </div>`;
   }
@@ -536,14 +578,14 @@
   }
   function historyFor(id) {
     const data = [];
-    for (const { week: w, day: d } of cal.slots) {
+    for (const { week: w, day: d } of cal.loggedSlots(view().logs)) {
       const l = view().logs[idOf(w, d)];
       if (!l) continue;
-      const s = activeSlots(getSession(w, d), l).find((s) => s.id === id);
+      const s = activeSlots(getSession(w, d, l), l).find((s) => s.id === id);
       if (!s || !setCount(s, l)) continue;
       const rows = l.entries[id].filter((r) => r?.done);
       data.push(
-        `<button class="past" data-act="jump" data-key="${idOf(w, d)}"><b>W${w} · ${cal.letter(d)}${l.completedOn ? `<small>${fmt(l.completedOn)}</small>` : ''}</b><span>${rows.map((r) => (weighted(id) ? esc(r.w) + ' lb × ' : '') + esc(r.r) + (id === 10 ? 's' : '')).join('  /  ')}</span>${ico('ChevronRight', 17)}</button>`
+        `<button class="past" data-act="jump" data-key="${idOf(w, d)}"><b>${dayTitle(d)}${l.completedOn ? `<small>${fmt(l.completedOn)}</small>` : ''}</b><span>${rows.map((r) => (weighted(id) ? esc(r.w) + ' lb × ' : '') + esc(r.r) + (id === 10 ? 's' : '')).join('  /  ')}</span>${ico('ChevronRight', 17)}</button>`
       );
     }
     return data.length
@@ -551,6 +593,8 @@
       : '';
   }
 
+  const totals = ({ workouts, sets }) =>
+    `${workouts} workout${workouts === 1 ? '' : 's'} · ${sets} set${sets === 1 ? '' : 's'}`;
   function progress() {
     const result = summarize(view().logs),
       life = summarize(state.logs);
@@ -558,28 +602,58 @@
       life.sets += a.sets;
       life.workouts += a.workouts;
     }
-    const currentCycle = state.archives.length + 1;
-    return `<div class="page"><div class="pageTitle"><div><div class="eyebrow">${life.workouts} workouts · ${life.sets} sets all time</div><h1>Progress</h1></div><button class="secondary" data-act="export">${ico('Download', 19)}Export all cycles</button></div>
-  <div class="filters">${Array.from(
-    { length: currentCycle },
-    (_, i) =>
-      `<button data-act="cycle" data-i="${i}" aria-pressed="${cycle() === i + 1}">Cycle ${i + 1}${i === currentCycle - 1 ? ' · Current' : ''}</button>`
-  )
-    .reverse()
-    .join('')}</div>
-  <div class="tracking"><section class="panel"><h2>Cycle ${cycle()}</h2><p>${result.workouts} workouts · ${result.sets} sets logged</p>
-  <div class="matrix"><div></div>${days.map((_, i) => `<span>${cal.letter(i)}</span>`).join('')}
-  ${cal.slots
-    .map(({ week, day, key }) => {
-      const l = view().logs[key],
-        p = getSession(week, day),
-        n = done(p, l);
-      return `${day === 0 ? `<b>W${week}</b>` : ''}<button data-act="jump" data-key="${key}" aria-label="Week ${week} workout ${cal.letter(day)}" class="${l?.finished ? 'achieved' : n ? 'underway' : ''} ${key === current() ? 'picked' : ''}">${l?.finished ? ico('Check', 18) : n || (!p.slots.length ? 'R' : '·')}</button>`;
-    })
-    .join('')}</div>
-  <small>A–F are the six workouts in a training week. G is for recovery or an optional light session.</small>
-  ${history ? '<p>Archived cycles are read only.</p>' : `<button class="secondary repeat" data-act="repeat" ${result.sets ? '' : 'disabled'}>${ico('Repeat2')}Repeat program</button>`}</section>
-  <section class="panel"><h2>Exercise history</h2><div id="sessions">${moves.map((m) => historyFor(m.id)).join('') || '<p class="empty">Enter a set to see your history here.</p>'}</div></section></div></div>`;
+    const index = history ? history.cycle - 1 : state.archives.length;
+    const rounds = new Set([view().rotation]);
+    const dates = [];
+    for (const { week, key } of cal.loggedSlots(view().logs)) {
+      const l = view().logs[key];
+      if (!cal.hasRecord(l)) continue;
+      rounds.add(week);
+      const date = l.completedOn || l.workedOn;
+      if (date) dates.push(date);
+    }
+    const dateText = (iso) =>
+      new Date(iso + 'T12:00:00').toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+    dates.sort();
+    const range = dates.length
+      ? dateText(dates[0]) + (dates[0] !== dates.at(-1) ? ' – ' + dateText(dates.at(-1)) : '')
+      : '';
+    const name = history ? range || 'Saved training' : 'Current rotation';
+    const phase = getSession(state.rotation, 0).phase;
+    const nav = state.archives.length
+      ? `<div class="row historyNav">
+      <button class="secondary" data-act="cycle" data-i="${index - 1}" ${!index ? 'disabled' : ''}>${ico('ChevronLeft', 18)} Earlier</button>
+      ${history ? `<button class="secondary" data-act="cycle" data-i="${index + 1}">Later ${ico('ChevronRight', 18)}</button><button class="secondary" data-act="cycle" data-i="${state.archives.length}">Current</button>` : ''}
+    </div>`
+      : '';
+    const list = [...rounds]
+      .sort((a, b) => b - a)
+      .map((round) => {
+        const rows = cal
+          .rotationSlots(round)
+          .map(({ day, key }) => {
+            const l = view().logs[key],
+              p = getSession(round, day, l),
+              n = done(p, l);
+            if ((history || round !== state.rotation) && !cal.hasRecord(l)) return '';
+            const date = l?.completedOn || l?.workedOn;
+            const detail =
+              day === 6 && !p.slots.length ? 'Rest' : n ? n + ' / ' + total(p, l) + ' sets' : '';
+            const status = l?.finished ? ico('Check', 19) : ico('ChevronRight', 18);
+            return `<button class="past ${l?.finished ? 'achieved' : ''}" data-act="jump" data-key="${key}">
+          <b>${dayTitle(day)}${date ? `<small>${fmt(date)}</small>` : ''}</b><span>${day === 6 ? '' : slotName(day)}${detail ? (day === 6 ? '' : ' · ') + detail : ''}</span>${status}</button>`;
+          })
+          .join('');
+        return `<div class="sessionList">${rows}</div>`;
+      })
+      .join('');
+    return `<div class="page"><div class="pageTitle"><div><div class="eyebrow">${totals(life)} all time</div><h1>Progress</h1></div><button class="secondary" data-act="export">${ico('Download', 19)}Export history</button></div>
+    ${nav}<div class="tracking"><section class="panel"><h2>${name}</h2><p>${history ? 'Read only' : phase} · ${totals(result)} logged</p>
+    ${list}</section><section class="panel"><h2>Exercise history</h2><div id="sessions">${moves.map((m) => historyFor(m.id)).join('') || '<p class="empty">Enter a set to see your history here.</p>'}</div></section></div></div>`;
   }
   function render() {
     weightFields.clear();
@@ -612,11 +686,11 @@
   ${[null, 1, 1.25, 2.5, 5].map((step) => `<button type="button" data-step="${step || ''}" aria-pressed="${state.equipment === 'custom' && state.increment === step}" ${history || blocked ? 'disabled' : ''}>${step ? step + ' lb' : 'Any'}</button>`).join('')}
   </div>
   <label class="otherStep">Custom step in lb <input id="increment" type="text" inputmode="decimal" autocomplete="off" maxlength="5" placeholder="0.01–10" value="${state.equipment === 'custom' ? (state.increment ?? '') : ''}" ${history || blocked ? 'disabled' : ''}></label>
-  <small id="stepStatus" role="status">${history ? 'Return to the current cycle to change this setting.' : ''}</small>
-  <h3>Logging sets</h3><p>Enter the weight once on set 1. The remaining sets use it until you enter a different number, clear the weight, or finish that set. Reps always start blank.</p>
+  <small id="stepStatus" role="status">${history ? 'Return to the current rotation to change this setting.' : ''}</small>
+  <h3>Logging sets</h3><p>Faint gray weights are suggestions. Hold for a moment to use one, tap to type, or write with your Pencil. The number labeled Last is your previous entry. Enter the weight once on set 1. Holding a suggestion fills matching sets and leaves different suggestions in place. When typing or writing, the remaining sets use the first weight until you enter a different number, clear the weight, or finish that set. Reps always start blank.</p>
   <h3>Apple Pencil</h3><p>Write with your Pencil. Swipe left or right with a finger to change exercises. Recognition runs after a brief pause. Tap the small reading to correct it without losing your ink. Tap × to clear just that box. Sets save as soon as all required values are valid. Recognition runs on this device.</p>
-  <h3>Flexible weeks</h3><p>Workouts A–F stay in order across days off. G is for recovery. Use Progress to repeat the program and review previous cycles.</p>
-  <h3>Save your training</h3><p>Weights, reps and notes stay in this app on this device. Export all cycles before clearing site data, switching devices or moving from Safari to the Home Screen app.</p>
+  <h3>Training rotation</h3><p>Workouts A–F lead to Recovery. Take time off whenever you need it. From Recovery, choose A to continue. Earlier workouts stay in Progress.</p>
+  <h3>Save your training</h3><p>Weights, reps and notes stay in this app on this device. Export your history before clearing site data, switching devices or moving from Safari to the Home Screen app.</p>
   <div class="row"><button class="secondary" data-act="export">${ico('Download', 18)}Export log</button><button class="secondary" data-act="restore">${ico('Upload', 18)}Restore log</button></div>
   <h3>Install on iPad</h3><p>In Safari, tap Share, then Add to Home Screen. Look in View More if needed. Enable Open as Web App if available and tap Add.</p>
   <p id="cacheable">Checking offline status…</p><button data-act="guide" class="secondary">${ico('BookOpen', 18)}Program guide</button> <a class="licenses" href="./notices.txt" target="_blank" rel="noopener">Credits</a>`
@@ -635,7 +709,14 @@
         b.setAttribute('aria-pressed', String(!elite && (Number(b.dataset.step) || null) === step));
       changed();
       save();
-      updateAdvice();
+      if (adviceContext && $('#advice')) {
+        const { s, sessions } = adviceContext;
+        adviceContext.weights = Tracker.recommendedWeights(s, sessions, state);
+        const tip = $('.holdTip');
+        if (tip) tip.hidden = !adviceContext.weights.some((v) => v !== null);
+        for (const refresh of weightFields.values()) refresh();
+        updateAdvice();
+      }
       status.textContent = elite
         ? 'Suggestions use your Elite EXP weight chart.'
         : step
@@ -675,19 +756,18 @@
   function guide() {
     dialog(
       'Program guide',
-      `<h3>Eight flexible training weeks</h3><p>Repeat Push, Legs, then Pull & neck twice per training week. Start on any weekday with an easy warm-up set. Missing a day leaves your place saved. Avoid doubling up.</p><p>Workouts A–F are your six sessions. Valid entries save automatically. Swipe to Notes to skip remaining sets if you stop early. Take a recovery day after F. G is optional. After week 8, repeat the program from Progress to save the current cycle and return to week 1.</p>
-  <h3>Weeks 1–2 · Learn the lifts</h3><p>Start with two working sets. Leave about three clean reps in reserve. Use G to rest and check in.</p>
-  <h3>Weeks 3–4 · Build volume</h3><p>Add the listed sets if recovered. Leave two good reps in reserve. Workout G is optional, with three reps to spare.</p>
-  <h3>Weeks 5–8 · Add reps or weight</h3><p>Leave one or two clean reps in reserve. If recovery suffers, go back to the previous number of sets. At 50 lb, add reps or use a harder variation.</p>
-  <h3>Reading your last workout</h3><p>Gray numbers show the last recorded set in the same position for this exercise. They disappear as you write. Clear a field to see the previous number again. Only your new entries count.</p>
-  <h3>Repeated weights</h3><p>Enter the weight on set 1 to fill the remaining weights for this lift. “From set 1” marks a default. Write over it to change it or clear it to leave it blank. Only sets with reps count.</p>
+      `<h3>One ongoing routine</h3><p>Repeat Push, Legs, then Pull & neck twice through workouts A–F. Start with an easy warm-up set. Swipe to Notes to skip remaining sets if you stop early. Take time to recover after F. Select A from Recovery when you’re ready. Your place stays saved across days off.</p>
+  <h3>One-time ramp-up</h3><p>For your first two rotations, learn the lifts with two working sets and about three clean reps in reserve. During the next two rotations, add the listed sets as you recover and leave two reps in reserve.</p>
+  <p>From the fifth rotation onward, keep the full routine with one or two reps in reserve. Progress through reps or weight. Your training volume stays at this level when you return to A. You can always reduce sets if recovery suffers.</p>
+  <h3>Reading the log</h3><p>Each corner shows the last entry for that set. A faint weight in the center is the suggestion for this session. Hold it until the color fills the space, or focus the empty weight and press Enter. Moving away or lifting early cancels the hold. You can always write or type instead. Reps are yours to record.</p>
+  <h3>Repeated weights</h3><p>Enter the weight on set 1 to fill the remaining weights for this lift. Holding a suggested weight on set 1 fills only matching sets. “From set 1” marks a default. Write over it to change it or clear it to leave it blank. Only sets with reps count.</p>
   <h3>When to add reps</h3><p>Taper compares the next available weight with your current weight per dumbbell. Build toward the target one clean rep at a time. You can repeat a session if needed. Keep the listed reps in reserve.</p>
   <p>For increases up to 10%, use the usual top of the rep range. For jumps over 10% through 20%, add one rep to that target. Over 20% through 30%, add three. Above 30%, add five. Use your form and effort to decide when you’re ready.</p>
   <h3>When to add weight</h3><p>Hit the target on every set in two consecutive sessions with the same weights and set count. For jumps up to 10%, try the next weight across all sets. For larger jumps, try it on set 1 and use the previous weight for the rest. If the program adds a set, adapt to that first.</p>
   <p>For example, going from 20 to 25 lb is a 25% increase. For 8–12 reps, build to 15 per set twice. Then try 25 lb on set 1 and 20 lb for the rest. Enter the heavier weight and tap the suggestion below the sets to fill the lighter weights. Your manual edits, cleared fields and finished sets stay as entered.</p>
   <p>Complete at least the bottom of the rep range on every set with this split twice before moving one more set up. If you fall short or lose form, go back to the lighter weight. These thresholds are Taper’s coaching rules. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9528903/" target="_blank" rel="noopener noreferrer">Research on adding reps or weight</a></p>
   <h3>PowerBlock Elite EXP</h3><p>For the 5–50 lb model, the next setting after 10, 20, 30 or 40 lb is 5 lb heavier. All other increases are 2.5 lb. If the jump is too large, stay at the current weight. The app flags unexpected weights without changing your log. <a href="https://powerblock.com/pages/elite-exp-weight-range-guide/" target="_blank" rel="noopener noreferrer">See the weight chart</a></p>
-  <h3>How the app reads progress</h3><p>The numbers with arrows are total reps from your last three complete performances of this lift, oldest first. Each needs the same weight and set count. A partial performance, different weight or two-week break resets the comparison. Your earlier cycles count too.</p>
+  <h3>How the app reads progress</h3><p>The numbers with arrows are total reps from your last three complete performances of this lift, oldest first. Each needs the same weight and set count. A partial performance, different weight or two-week break resets the comparison. Your earlier rotations count too.</p>
   <p>If total reps rise, keep building. If they stay level, check rest and technique. If they fall twice, consider doing one fewer set. After 14 days away from a lift, ease back in. These are prompts to use with your judgment. You can set your dumbbell increment in Settings.</p>
   <h3>Log one set at a time</h3><p>Write pounds per dumbbell and reps. Tap the small reading to correct it. For a single-sided move, do both sides before logging the set and record reps per side. Rest 2–3 minutes on big lifts and 1–2 minutes on smaller exercises.</p>
   <h3>Neck holds</h3><p>Use gentle hand pressure only. Breathe normally and keep your head still. Log seconds per side. Skip if you have neck problems or a recent injury until cleared by a clinician. Stop and seek medical advice for pain, dizziness, tingling or numbness.</p>
@@ -711,21 +791,10 @@
       render();
     } catch {
       errorDialog(
-        'Cycle unavailable',
-        'This device could not open that archive. Your current cycle is unchanged.'
+        'History unavailable',
+        'This device could not open that archive. Your current rotation is unchanged.'
       );
     }
-  }
-  function repeatDialog() {
-    if (blocked || !storageOK)
-      return errorDialog('Unable to repeat', 'Export a backup and check available site storage first.');
-    const n = state.archives.length + 1;
-    dialog(
-      'Repeat the program?',
-      `<p>Cycle ${n} will be saved in Progress, including your weights, reps and notes. Cycle ${n + 1} opens on week 1, workout A. Your last weights will remain visible as a reference.</p>
-    ${cal.today(state).complete ? '' : '<p>This cycle is unfinished. Its archive will be read only.</p>'}
-    <div class="row"><button data-act="close" class="secondary">Cancel</button><button class="primary" data-act="confirmRepeat">Begin cycle ${n + 1}</button></div>`
-    );
   }
   // Only release a known batch after checking the live references again.
   async function discardUnused(batch) {
@@ -737,21 +806,26 @@
       // Keeping an orphan is safer than deleting a record we cannot verify.
     }
   }
-  async function switchCycle(repeating) {
+  function advance() {
+    if (blocked || !storageOK)
+      return errorDialog('Unable to continue', 'Export a backup and check available storage first.');
+    return switchCycle(true);
+  }
+  async function switchCycle(advancing) {
     if (writing) return;
     writing = true;
     const currentState = state;
-    const replaced = repeating ? [] : ids(state);
+    const replaced = advancing ? [] : ids(state);
     let created = [];
-    dialog('Saving cycles…', '<p>Saving your history on this device.</p>');
+    dialog('Saving your history…', '<p>Keeping your sets and notes on this device.</p>');
     try {
       const before = localStorage.getItem(key);
       let next;
-      if (repeating) {
-        const record = { cycle: state.archives.length + 1, logs: state.logs, carry: state.carry };
+      if (advancing) {
+        const record = Tracker.rotationRecord(state);
         const id = await CycleArchive.put(record);
         created = [id];
-        next = Tracker.repeat(state, id);
+        next = Tracker.advance(state, record, id);
       } else {
         const { active, cycles } = pending;
         created = await CycleArchive.putMany(cycles);
@@ -772,12 +846,12 @@
       writing = false;
       closeModal();
       resume();
-      toast(repeating ? 'Previous cycle saved in Progress.' : 'All cycles restored.');
+      if (!advancing) toast('Training history restored.');
     } catch {
       void discardUnused(created);
       writing = false;
       errorDialog(
-        'Could not save cycles',
+        'Could not save history',
         'Your previous log is unchanged. Close other tabs, check device storage and try again.'
       );
     }
@@ -805,7 +879,7 @@
     } catch {
       errorDialog(
         'Export unavailable',
-        'One or more archived cycles could not be read. Check site storage and try again.'
+        'One or more saved workouts could not be read. Check site storage and try again.'
       );
     }
   }
@@ -815,10 +889,9 @@
     if (!f) return;
     try {
       pending = parseBackup(JSON.parse(await f.text()));
-      const { cycles } = pending;
       dialog(
-        'Restore all cycles?',
-        `<p>This backup contains ${cycles.length + 1} cycle(s). It will replace all training history in this app.</p><div class="row"><button class="secondary" data-act="export">Export current log</button><button class="primary" data-act="replace">Restore backup</button></div>`
+        'Restore history?',
+        `<p>Restoring this backup replaces all training history in this app.</p><div class="row"><button class="secondary" data-act="export">Export current log</button><button class="primary" data-act="replace">Restore backup</button></div>`
       );
     } catch {
       pending = null;
@@ -954,15 +1027,12 @@
         window.scrollTo(0, 0);
         break;
       case 'day':
-        choose(view().week, +d.d);
+        if (+d.d === 0 && readyForA()) advance();
+        else choose(view().week, +d.d);
         break;
-      case 'week': {
-        const w = +d.w,
-          next = cal.today(view());
-        const pending = days.findIndex((_, n) => n < 6 && !view().logs[idOf(w, n)]?.finished);
-        choose(w, next.week === w ? next.day : Math.max(0, pending));
+      case 'advance':
+        if (readyForA()) advance();
         break;
-      }
       case 'jump':
         choose(...d.key.split('-').map(Number));
         break;
@@ -1017,12 +1087,6 @@
         break;
       case 'settings':
         settings();
-        break;
-      case 'repeat':
-        if (!history) repeatDialog();
-        break;
-      case 'confirmRepeat':
-        if (!history) switchCycle(true);
         break;
       case 'export':
         exportLog();
@@ -1095,7 +1159,7 @@
       } catch {
         if (initial !== state) return;
         if (oldVersion !== 2) state.carry = {};
-        toast('Could not refresh earlier cycles. Some hints may be missing.');
+        toast('Could not refresh earlier workouts. Some hints may be missing.');
       }
     }
     resume();

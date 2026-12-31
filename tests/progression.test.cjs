@@ -1,9 +1,10 @@
 // Run node --test work/taper/tests/progression.test.cjs
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const finishRotation = require('./support/advance.js');
 const { Program, Tracker } = require('./support/load.js')();
 const { getSession } = Program;
-const { fresh, emptyLog, reconcile, repeat, previous, progression } = Tracker;
+const { fresh, emptyLog, reconcile, previous, progression } = Tracker;
 const row = (w, r) => ({ w: String(w), r: String(r), done: true });
 const top = (slot, w) => Array.from({ length: slot.sets }, () => row(w, slot.max));
 const bench = getSession(1, 0).slots[0];
@@ -44,7 +45,7 @@ test('previous separates swaps even when both retained rows for the same workout
   swapped.entries[16] = [null, row(17.5, 9)];
   assert.deepEqual(structuredClone(previous(view, 5)), [row(20, 12), row(20, 11)]);
   assert.deepEqual(structuredClone(previous(view, 16)), [null, row(17.5, 9)]);
-  const next = repeat(view, 'first-cycle');
+  const next = finishRotation(Tracker, view, 'first-cycle');
   assert.deepEqual(structuredClone(previous(next, 5)), [row(20, 12), row(20, 11)]);
   assert.deepEqual(structuredClone(previous(next, 16)), [null, row(17.5, 9)]);
 });
@@ -58,12 +59,12 @@ test('a new cycle preserves all four prior set positions without carrying ink or
     row('7.5', 19),
   ];
   const expected = [row('7.5', 20), null, row('7.5', 19), null];
-  const next = repeat(state, 'first-cycle');
+  const next = finishRotation(Tracker, state, 'first-cycle');
   assert.deepEqual(structuredClone(previous(next, 1)), expected);
-  assert.deepEqual(structuredClone(previous(repeat(next, 'second-cycle'), 1)), expected);
-  next.logs['1-0'] = { ...emptyLog(), entries: { 1: [null, row('8', 15)] } };
+  assert.deepEqual(structuredClone(previous(finishRotation(Tracker, next, 'second-cycle'), 1)), expected);
+  next.logs[next.rotation + '-0'] = { ...emptyLog(), entries: { 1: [null, row('8', 15)] } };
   next.day = 3;
-  assert.deepEqual(structuredClone(previous(next, 1)), [null, row('8', 15)]);
+  assert.deepEqual(structuredClone(previous(next, 1)), [null, row('8', 15), null, null]);
 });
 
 test('increase requires two full visits at or above the target with the same sub-cap load', () => {
@@ -108,7 +109,7 @@ test('bodyweight exercises and timed neck holds have no weight recommendation', 
   const pushups = getSession(1, 0).slots[2];
   const dips = pushups.alternatives[0];
   const neck = getSession(1, 2).slots[3];
-  const [walkout, crunch] = getSession(3, 6).slots.slice(1);
+  const [walkout, crunch] = getSession(3, 6, { entries: { 11: [] } }).slots.slice(1);
   for (const slot of [pushups, dips, neck, walkout, crunch]) {
     expectKind('none', slot, [], []);
     expectKind('none', slot, [], top(slot, ''));

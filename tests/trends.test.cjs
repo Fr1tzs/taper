@@ -1,9 +1,10 @@
 // Run node --test work/taper/tests/trends.test.cjs
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const finishRotation = require('./support/advance.js');
 const { Program, Tracker } = require('./support/load.js')();
 const { getSession } = Program;
-const { fresh, emptyLog, repeat, recent, previous, progression } = Tracker;
+const { fresh, emptyLog, recent, previous, progression } = Tracker;
 const bench = getSession(1, 0).slots[0];
 const today = '2026-03-12';
 const row = (w, r) => ({ w: String(w), r: String(r), done: true });
@@ -165,18 +166,18 @@ test('an additional prescribed set takes priority over increasing load', () => {
   assert.equal(advise([], reps(12, 12), { slot: twoSets, nextSets: threeSets.sets }).kind, 'volume');
 });
 
-test('repeat keeps the increment and sparse reference positions across cycles without changing past rows', () => {
+test('advancing keeps the increment and sparse reference positions across cycles without changing past rows', () => {
   const view = fresh();
   view.increment = 2.5;
   record(view, '8-3', '2026-03-09', [null, { ...row(25, 10), ink: { r: [[2, 4]] } }, row(25, 9)]);
   const before = structuredClone(view);
-  const next = repeat(view, 'cycle-one');
+  const next = finishRotation(Tracker, view, 'cycle-one');
   const expected = [null, row(25, 10), row(25, 9)];
   assert.equal(next.increment, 2.5);
   assert.deepEqual(structuredClone(previous(next, 0)), expected);
   assert.deepEqual(structuredClone(view), before);
   const nextBefore = structuredClone(next);
-  const again = repeat(next, 'cycle-two');
+  const again = finishRotation(Tracker, next, 'cycle-two');
   assert.equal(again.increment, 2.5);
   assert.deepEqual(structuredClone(previous(again, 0)), expected);
   assert.deepEqual(structuredClone(next), nextBefore);

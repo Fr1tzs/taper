@@ -17,7 +17,8 @@ const {
   reconcile,
   summarize,
   carryForward,
-  repeat,
+  rotationRecord,
+  advance,
   swipe,
   recognitionQueue,
 } = Tracker;
@@ -120,7 +121,7 @@ test('summaries count optional workouts, partial sets and active alternatives wi
   state.logs['1-6'] = { ...emptyLog(), finished: true };
   reconcile(getSession(1, 6), state.logs['1-6']);
   assert.equal(state.logs['1-6'].finished, true);
-  state.logs['3-6'] = completeLog(getSession(3, 6));
+  state.logs['3-6'] = completeLog(getSession(3, 6, { entries: { 11: [] } }));
   const partial = (state.logs['1-1'] = emptyLog());
   partial.chosen[4] = 14;
   partial.entries[4] = [recorded('12', '8')];
@@ -158,29 +159,27 @@ test('carry-forward uses latest completed rows per active exercise, ignores ink 
   assert.deepEqual(structuredClone(state), before);
 });
 
-test('repeat requires a saved archive and starts a clean cycle without modifying the previous one', () => {
+test('advancing requires A–F and a saved archive, retaining the original log including notes', () => {
   const state = fresh();
-  state.week = 8;
+  state.week = state.rotation = 8;
   state.day = 5;
-  state.active = '8-5';
-  state.dates[8] = '2026-02-01';
-  state.archives.push({ key: 'cycle-1', workouts: 42, sets: 312 });
-  state.logs['1-0'] = completeLog(getSession(1, 0));
-  state.logs['1-0'].notes = 'Prior cycle notes';
+  state.archives.push({ key: 'old', workouts: 42, sets: 312 });
+  assert.throws(() => rotationRecord(state), /Finish/);
+  for (let d = 0; d < 6; d++) state.logs['8-' + d] = completeLog(getSession(8, d));
+  state.logs['8-0'].notes = 'Keep me';
   const before = structuredClone(state);
-  assert.throws(() => repeat(state, ''), /archive/i);
-  const next = repeat(state, 'cycle-2');
-  assert.deepEqual(structuredClone(state), before);
+  const record = rotationRecord(state, '2026-02-02');
+  assert.equal(record.logs['8-6'].completedOn, '2026-02-02');
+  assert.equal(record.logs['8-0'].notes, 'Keep me');
+  assert.throws(() => advance(state, record, ''), /Save/);
+  const next = advance(state, record, 'new');
   assert.deepEqual(structuredClone(next.archives), [
-    { key: 'cycle-1', workouts: 42, sets: 312 },
-    { key: 'cycle-2', workouts: 1, sets: 6 },
+    { key: 'old', workouts: 42, sets: 312 },
+    { key: 'new', workouts: 6, sets: 60 },
   ]);
-  assert.notEqual(next.archives, state.archives);
   assert.deepEqual(structuredClone(next.carry), structuredClone(carryForward(state)));
   assert.deepEqual(structuredClone(next.logs), {});
-  assert.deepEqual(structuredClone(next.dates), {});
-  assert.equal(next.active, undefined);
-  assert.deepEqual([next.week, next.day, today(next).key], [1, 0, '1-0']);
+  assert.deepEqual([next.week, next.day, today(next).key], [9, 0, '9-0']);
   next.carry[0][0].w = '31';
   assert.deepEqual(structuredClone(state), before);
 });
