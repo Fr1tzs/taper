@@ -17,9 +17,16 @@ test('all 15 Stage 1 settings lead to the next available load or stop at 50', ()
       continue;
     }
     const next = settings[i + 1];
-    assert.equal(tip.kind, 'increase');
-    assert.ok(tip.text.includes(next + ' lb each'), tip.text);
-    assert.equal(tip.text.includes('5 lb jump'), next - lb === 5);
+    const jump = (100 * (next - lb)) / lb;
+    const extra = jump > 30 ? 5 : jump > 20 ? 3 : jump > 10 ? 1 : 0;
+    assert.equal(tip.kind, extra ? 'hold' : 'confirm');
+    assert.ok(tip.text.includes(next + ' lb'), tip.text);
+    assert.ok(tip.text.includes('+' + Number(jump.toFixed(1)) + '%'), tip.text);
+    const met = sets(lb, bench.max + extra);
+    const ready = Tracker.progression(bench, met, met, 2, elite);
+    assert.equal(ready.kind, extra ? 'trial' : 'increase');
+    assert.ok(ready.text.includes(next + ' lb'), ready.text);
+    if (extra) assert.deepEqual(Array.from(ready.plan), [next, lb]);
     assert.ok(advice(next, 6).text.includes(lb + ' lb each'), 'step down from ' + next);
   }
 });
@@ -65,7 +72,7 @@ test('legacy logs default to Elite while explicit custom steps survive repeat an
     delete legacy.equipment;
     const { active } = LogData.parseBackup(legacy);
     assert.equal(active.equipment, 'elite');
-    assert.match(advice(20, 12, active).text, /25 lb each/);
+    assert.match(advice(20, 12, active).text, /25 lb \(\+25%\)/);
   }
   const custom = { ...Tracker.fresh(), equipment: 'custom', increment: 2.5 };
   const state = Tracker.repeat(custom, 'archive-one');
@@ -76,7 +83,7 @@ test('legacy logs default to Elite while explicit custom steps survive repeat an
     cycles: [{ cycle: 1, logs: {} }],
   });
   assert.equal(active.equipment, 'custom');
-  assert.match(advice(20, 12, active).text, /22[.]5 lb each/);
+  assert.match(advice(20, 12, active).text, /22[.]5 lb \(\+12[.]5%\)/);
   assert.throws(
     () => LogData.validate({ ...Tracker.fresh(), equipment: 'unknown' }),
     /Invalid Taper backup/

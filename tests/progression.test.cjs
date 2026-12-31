@@ -66,11 +66,12 @@ test('a new cycle preserves all four prior set positions without carrying ink or
   assert.deepEqual(structuredClone(previous(next, 1)), [null, row('8', 15)]);
 });
 
-test('increase requires every prescribed set at or above the target with the same sub-cap load', () => {
+test('increase requires two full visits at or above the target with the same sub-cap load', () => {
   const previousTop = [row('22.5', 12), row('22,50', 13)];
-  expectKind('increase', bench, previousTop, []);
-  expectKind('increase', bench, previousTop, [null, null]);
-  expectKind('increase', bench, [], top(bench, '47.5'));
+  expectKind('confirm', bench, previousTop, []);
+  expectKind('increase', bench, previousTop, top(bench, 22.5));
+  expectKind('confirm', bench, previousTop, [null, null]);
+  expectKind('confirm', bench, [], top(bench, '47.5'));
   expectKind('hold', bench, [row(20, 12), row(20, 11)], []);
   expectKind('hold', bench, previousTop, [row(25, 11), row(25, 12)]);
   expectKind('mixed', bench, [], [row('22.5', 12), row(25, 12)]);
@@ -99,7 +100,8 @@ test('adding prescribed sets takes priority over increasing weight', () => {
   expectKind('volume', fourSets, top(threeSets, 10), []);
   expectKind('volume', twoSets, [], top(twoSets, 10), threeSets.sets);
   expectKind('volume', threeSets, [], top(threeSets, 10), fourSets.sets);
-  expectKind('increase', threeSets, top(threeSets, 10), []);
+  expectKind('confirm', threeSets, top(threeSets, 10), []);
+  expectKind('increase', threeSets, top(threeSets, 10), top(threeSets, 10));
 });
 
 test('bodyweight exercises and timed neck holds have no weight recommendation', () => {
@@ -116,7 +118,7 @@ test('bodyweight exercises and timed neck holds have no weight recommendation', 
 
 test('editing recorded sets recalculates the recommendation without rewriting past results', () => {
   const plan = getSession(1, 0);
-  const previousTop = top(bench, 25);
+  const previousTop = top(bench, 27.5);
   const original = structuredClone(previousTop);
   const log = emptyLog();
   const rows = (log.entries[0] = top(bench, 27.5));
@@ -133,6 +135,8 @@ test('editing recorded sets recalculates the recommendation without rewriting pa
   rows[1].w = '30';
   update('mixed');
   rows[0].w = '30';
+  update('confirm');
+  rows[0].w = rows[1].w = '27.5';
   update('increase');
   assert.deepEqual(previousTop, original);
 });

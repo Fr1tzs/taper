@@ -192,6 +192,34 @@
     });
     if (el.textContent !== result.text) el.textContent = result.text;
     el.dataset.kind = result.kind;
+    const fill = $('[data-act="applyPlan"]');
+    const changes = Tracker.plannedChanges(l.entries[s.id], result.plan);
+    // A planned split is only a suggestion. Keep the user's existing autofill
+    // until they explicitly choose the lighter weights for the remaining sets.
+    adviceContext.plan = result.plan;
+    fill.hidden = blocked || !changes.length;
+    if (!fill.hidden) {
+      const sets = changes.map((i) => i + 1);
+      const label = sets.length === 1 ? 'set ' + sets[0] : 'sets ' + sets.join(', ');
+      fill.textContent = `Use ${result.plan[changes[0]]} lb on ${label}`;
+    }
+  }
+  function applyPlan() {
+    if (history || blocked || !adviceContext || !$('#advice') || Ink.busy()) return;
+    // The click handler flushes pending handwriting before we recheck eligibility.
+    const { s, plan: loads } = adviceContext;
+    const l = log(),
+      rows = l.entries[s.id];
+    const changes = Tracker.plannedChanges(rows, loads);
+    if (!changes.length) return;
+    for (const index of changes) {
+      Tracker.editSet(s, rows, index, 'w', String(loads[index]));
+      weightFields.get(String(index))?.();
+    }
+    reconcile(plan(), l);
+    changed();
+    repaint();
+    save();
   }
 
   function sheet(base, i, l) {
@@ -225,7 +253,7 @@
       ${!history && base.alternatives.length ? label('Swap ' + m.name, 'swap', 'ArrowLeftRight', `data-i="${i}"`) : ''}${video(s.id)}</div>
     <div class="setlabels"><span>Set</span>${w ? '<span>Lbs each</span>' : ''}<span>${sec ? 'Sec' : 'Reps'}${s.side ? ' / ' + s.side : ''}</span></div>
     ${rows}
-    ${adviceContext ? '<div id="advice" role="status" aria-live="polite"></div>' : ''}
+    ${adviceContext ? '<div class="adviceRow"><div id="advice" role="status" aria-live="polite"></div><button type="button" class="applyPlan" data-act="applyPlan" hidden></button></div>' : ''}
   </article>`;
   }
   function repaint() {
@@ -653,8 +681,11 @@
   <h3>Weeks 5–8 · Add reps or weight</h3><p>Leave one or two clean reps in reserve. If recovery suffers, go back to the previous number of sets. At 50 lb, add reps or use a harder variation.</p>
   <h3>Reading your last workout</h3><p>Gray numbers show the last recorded set in the same position for this exercise. They disappear as you write. Clear a field to see the previous number again. Only your new entries count.</p>
   <h3>Repeated weights</h3><p>Enter the weight on set 1 to fill the remaining weights for this lift. “From set 1” marks a default. Write over it to change it or clear it to leave it blank. Only sets with reps count.</p>
-  <h3>When to increase weight</h3><p>Build reps at the same weight until every set reaches the top of the range. Move up by the smallest available step only if form stayed clean and you had the listed reps in reserve. If the plan adds a set, keep the weight steady first. The app can check your numbers, but only you can judge effort and form.</p>
-  <p>For example, on two sets of 8–12 reps, 12 and 11 at 20 lb leaves one rep to add on set 2. After 12 and 12, consider a small increase next time. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9528903/" target="_blank" rel="noopener noreferrer">Research on adding reps or weight</a></p>
+  <h3>When to add reps</h3><p>Taper compares the next available weight with your current weight per dumbbell. Build toward the target one clean rep at a time. You can repeat a session if needed. Keep the listed reps in reserve.</p>
+  <p>For increases up to 10%, use the usual top of the rep range. For jumps over 10% through 20%, add one rep to that target. Over 20% through 30%, add three. Above 30%, add five. Use your form and effort to decide when you’re ready.</p>
+  <h3>When to add weight</h3><p>Hit the target on every set in two consecutive sessions with the same weights and set count. For jumps up to 10%, try the next weight across all sets. For larger jumps, try it on set 1 and use the previous weight for the rest. If the program adds a set, adapt to that first.</p>
+  <p>For example, going from 20 to 25 lb is a 25% increase. For 8–12 reps, build to 15 per set twice. Then try 25 lb on set 1 and 20 lb for the rest. Enter the heavier weight and tap the suggestion below the sets to fill the lighter weights. Your manual edits, cleared fields and finished sets stay as entered.</p>
+  <p>Complete at least the bottom of the rep range on every set with this split twice before moving one more set up. If you fall short or lose form, go back to the lighter weight. These thresholds are Taper’s coaching rules. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9528903/" target="_blank" rel="noopener noreferrer">Research on adding reps or weight</a></p>
   <h3>PowerBlock Elite EXP</h3><p>For the 5–50 lb model, the next setting after 10, 20, 30 or 40 lb is 5 lb heavier. All other increases are 2.5 lb. If the jump is too large, stay at the current weight. The app flags unexpected weights without changing your log. <a href="https://powerblock.com/pages/elite-exp-weight-range-guide/" target="_blank" rel="noopener noreferrer">See the weight chart</a></p>
   <h3>How the app reads progress</h3><p>The numbers with arrows are total reps from your last three complete performances of this lift, oldest first. Each needs the same weight and set count. A partial performance, different weight or two-week break resets the comparison. Your earlier cycles count too.</p>
   <p>If total reps rise, keep building. If they stay level, check rest and technique. If they fall twice, consider doing one fewer set. After 14 days away from a lift, ease back in. These are prompts to use with your judgment. You can set your dumbbell increment in Settings.</p>
@@ -946,6 +977,9 @@
         break;
       case 'forward':
         moveTo(slide + 1);
+        break;
+      case 'applyPlan':
+        applyPlan();
         break;
       case 'swap':
         if (!history) chooseSwap(i);

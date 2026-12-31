@@ -101,7 +101,10 @@ test('trend compares rep totals across three same-load visits below the ceiling'
 test('completed current work joins the comparison once, while a draft cannot inherit a trend', () => {
   const visits = prior(reps(10, 10), reps(10, 9), reps(11, 10));
   assert.equal(advise(visits, reps(11, 10)).kind, 'rising');
-  assert.equal(advise(visits, reps(12, 12)).kind, 'increase');
+  const stillBuilding = advise(visits, reps(12, 12));
+  assert.equal(stillBuilding.kind, 'rising');
+  assert.match(stillBuilding.text, /13 reps/);
+  assert.equal(advise([session('2026-03-09', reps(13, 13))], reps(13, 13)).kind, 'trial');
   const improving = prior(reps(11, 10), reps(10, 10), reps(10, 9));
   for (const current of [
     [row(20, 10)],
@@ -134,7 +137,7 @@ test('missing sets, mixed loads, changed prescriptions or interrupted training i
 });
 
 test('opening after a two-week break prioritizes returning over an automatic increase', () => {
-  const visits = [session('2026-02-26', reps(12, 12))];
+  const visits = [session('2026-02-26', reps(12, 12, 25)), session('2026-02-22', reps(12, 12, 25))];
   assert.equal(advise(visits, [], { date: '2026-03-11' }).kind, 'increase'); // 13 days
   assert.equal(advise(visits).kind, 'return'); // 14 days
   assert.equal(advise(visits, [], { date: '2026-04-01' }).kind, 'return');
@@ -142,9 +145,9 @@ test('opening after a two-week break prioritizes returning over an automatic inc
 });
 
 test('configured per-dumbbell step is applied only when the resulting load fits the 50 lb limit', () => {
-  const atTop = (w) => [session('2026-03-09', reps(12, 12, w))];
+  const atTop = (w) => [session('2026-03-09', reps(13, 13, w)), session('2026-03-05', reps(13, 13, w))];
   const next = advise(atTop(20));
-  assert.equal(next.kind, 'increase');
+  assert.equal(next.kind, 'trial');
   assert.match(next.text, /\b22[.,]5\b/);
   const exact = advise(atTop(47.5));
   assert.equal(exact.kind, 'increase');

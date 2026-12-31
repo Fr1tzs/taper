@@ -68,32 +68,166 @@
     return kind && { kind, sequence: totals.reverse().join(' → ') };
   }
   const hasInput = (r) => r && (r.w || r.r || r.ink?.w?.length || r.ink?.r?.length);
-  // Keep a concrete rep target visible as the user works through the lift.
-  // Never turn a partial exercise into a recommendation to increase weight.
-  function nextRepGoal(s, sets, previous, sessions, fallback) {
-    const index = sets.findIndex((row) => !row?.done);
-    const current = sets[index];
-    if (index < 0 || !current?.w || current.r || previous.length !== s.sets) return fallback;
-    const weight = pounds(current);
-    if (!weight || !Array.from(previous).every((r) => r?.done && validRow(s, r) && pounds(r) === weight))
-      return fallback;
-    if (sets.some((r) => r?.w && pounds(r) !== weight)) return fallback;
-    const target = Number(previous[index].r);
-    if (target < s.min || target >= s.max) return fallback;
-    const change = trend(s, sessions, weight, s.sets);
-    if (change?.kind === 'decline' || change?.kind === 'plateau') return fallback;
-    return (
-      'Set ' +
-      (index + 1) +
-      ' · Last time ' +
-      target +
-      ' reps at ' +
-      weight +
-      ' lb. Aim for ' +
-      (target + 1) +
-      ' if form stays clean.'
+  // Thresholds are coaching choices. Compare the full ratio before rounding
+  // the label. PowerBlock steps can be different even for the same increase in lb.
+  function weightStep(weight, options) {
+    if (weight <= 0 || weight >= limit) return null;
+    let next;
+    if (options.equipment === 'elite') {
+      const index = eliteLoads.indexOf(weight);
+      if (index < 0) return null;
+      next = eliteLoads[index + 1];
+    } else if (validIncrement(options.increment)) {
+      next = Number((weight + options.increment).toFixed(6));
+    }
+    if (!next || next > limit) return null;
+    const percent = Number(((100 * (next - weight)) / weight).toFixed(8));
+    const extra = percent <= 10 ? 0 : percent <= 20 ? 1 : percent <= 30 ? 3 : 5;
+    const rounded = Number(percent.toFixed(1));
+    const label =
+      rounded === 0
+        ? '<0.1%'
+        : [10, 20, 30].includes(rounded) && percent > rounded
+          ? '>' + rounded + '%'
+          : '+' + rounded + '%';
+    return { next, percent, extra, label };
+  }
+
+  // A changed load on even one set, an incomplete visit or a break resets readiness.
+  function repeated(s, visits, minimumReps) {
+    const [latest, prior] = visits;
+    if (!prior || latest.rows.length !== prior.rows.length) return false;
+    const elapsed = gap(latest.date, prior.date);
+    if (elapsed !== null && (elapsed < 0 || elapsed >= breakDays)) return false;
+    return latest.rows.every((row, index) => {
+      const last = prior.rows[index];
+      return (
+        last?.done &&
+        validRow(s, last) &&
+        pounds(last) === pounds(row) &&
+        Number(row.r) >= minimumReps &&
+        Number(last.r) >= minimumReps
+      );
+    });
+  }
+
+  function stagedPlan(when, step, base, heavy, count, s, reason) {
+    const plan = Array.from({ length: count }, (_, i) => (i < heavy ? step.next : base));
+    const high = heavy === 1 ? 'set 1' : 'sets 1–' + heavy;
+    const load = `${step.next} lb (${step.label})`;
+    const split = heavy === count ? `all sets at ${load}` : `${high} at ${load}, then ${base} lb`;
+    return {
+      kind: heavy === count ? 'increase' : 'trial',
+      text: `${when} · ${reason} ${split}. Aim for ${s.min}+ clean reps.`,
+      plan,
+    };
+  }
+
+  // Only a heavier prefix followed by the adjacent lighter load is a staged lift.
+  // Random mixes, ascending warm-ups and skipped settings are not evidence to advance.
+  function mixedAdvice(s, sets, visits, count, when, options) {
+    const base = pounds(sets.at(-1));
+    const step = weightStep(base, options);
+    const heavy = sets.findIndex((row) => pounds(row) !== pounds(sets[0]));
+    if (!step || step.next !== pounds(sets[0]) || !sets.slice(heavy).every((row) => pounds(row) === base))
+      return result('mixed', 'Weights varied. Try one comfortable weight across all sets first.');
+    if (sets.some((row) => Number(row.r) < s.min)) {
+      return result(
+        'hold',
+        `${when} · Use ${base} lb for all sets. Rebuild to ${s.max + step.extra} clean reps before retrying ${step.next} lb.`
+      );
+    }
+    const advance = count === sets.length && repeated(s, visits, s.min);
+    const heavyCount = advance ? heavy + 1 : Math.min(heavy, count - 1);
+    if (heavyCount < 1)
+      return result('hold', `${when} · Use ${base} lb while adjusting to the new set count.`);
+    return stagedPlan(
+      when,
+      step,
+      base,
+      heavyCount,
+      count,
+      s,
+      advance ? 'Try' : count === sets.length ? 'Repeat' : 'Keep'
     );
   }
+
+  // Offer an opt-in change only for untouched weights inherited from set 1.
+  function plannedChanges(rows, plan) {
+    if (!plan || !rows?.[0]?.w || pounds(rows[0]) !== plan[0]) return [];
+    const changes = [];
+    for (let i = 1; i < plan.length; i++) {
+      const r = rows[i];
+      if (
+        r?.weightSource === 'first' &&
+        !r.done &&
+        !r.r &&
+        !r.ink?.w?.length &&
+        !r.ink?.r?.length &&
+        r.w &&
+        pounds(r) === plan[0] &&
+        plan[i] !== plan[0]
+      )
+        changes.push(i);
+    }
+    return changes;
+  }
+
+  // Bring the lowest set up one rep at a time, prioritizing the usual range
+  // before extending it. A rep target is never an automatic entry.
+  function nextRepIndex(sets, ceiling) {
+    let index = -1;
+    sets.forEach((r, i) => {
+      if (Number(r.r) < ceiling && (index === -1 || Number(r.r) < Number(sets[index].r))) index = i;
+    });
+    return index;
+  }
+
+  function inProgress(s, sets, prevRows, options, goal) {
+    if (!prevRows.length || Array.from(prevRows).some((r) => !r?.done || !validRow(s, r)))
+      return result('build', goal);
+    const earlier = progression(s, prevRows, [], s.sets, options);
+    const plan = earlier.plan;
+    if (plan && sets[0]?.w && pounds(sets[0]) === plan[0] && plan.at(-1) !== plan[0]) {
+      const base = plan.at(-1);
+      const heavy = plan.indexOf(base);
+      const missed = sets.slice(0, heavy).some((r) => r?.done && Number(r.r) < s.min);
+      if (missed) {
+        const adjusted = plan.map((lb, i) => (sets[i]?.done ? lb : base));
+        return {
+          kind: 'build',
+          text: `Below ${s.min} reps. Return to ${base} lb for the remaining sets.`,
+          plan: adjusted,
+        };
+      }
+      const first = heavy === 1 ? 'Set 1' : 'Sets 1–' + heavy;
+      return {
+        kind: 'build',
+        text: `${first} at ${plan[0]} lb, then ${base} lb. Aim for ${s.min}+ clean reps.`,
+        plan,
+      };
+    }
+    if (prevRows.length !== s.sets || sets.some((r) => r?.w && pounds(r) !== pounds(prevRows[0])))
+      return result('build', goal);
+    const index = sets.findIndex((row) => !row?.done);
+    const current = sets[index];
+    if (!current?.w || current.r || !earlier.repGoal) return result('build', earlier.reminder || goal);
+    if (sets.some((r) => r?.done && Number(r.r) < s.min))
+      return result('build', 'Stay within your clean rep range. Go lighter if needed.');
+    if (earlier.repGoal.index !== index) {
+      return result(
+        'build',
+        `Set ${index + 1} · Match ${prevRows[index].r} clean reps at ${earlier.repGoal.weight} lb if comfortable.`
+      );
+    }
+    const { weight, target } = earlier.repGoal;
+    const extra = earlier.stepLabel ? ' (' + earlier.stepLabel + ' next)' : '';
+    return result(
+      'build',
+      `Set ${index + 1} · Last time ${prevRows[index].r} reps at ${weight} lb. Aim for ${target} if form stays clean${extra}.`
+    );
+  }
+
   function progression(s, prevRows = [], currentRows = [], nextSets = s.sets, options = {}) {
     if (!weighted(s.id) || s.unit === 'sec') return result('none', '');
     const { sessions = [], increment, today = stamp() } = options;
@@ -104,7 +238,7 @@
     const sets = Array.from({ length: expected }, (_, i) => rows[i]);
     const when = started ? 'Next time' : 'This time';
     const count = started ? nextSets : s.sets;
-    const goal = 'Build to ' + s.max + ' clean reps on every set before adding weight.';
+    const goal = 'Aim for ' + s.min + '–' + s.max + ' clean reps per set with reps in reserve.';
     if (sets.some((r) => r?.w && pounds(r) > limit))
       return result('cap', 'Check the weight. Enter pounds per dumbbell, up to 50 lb.');
     if (elite) {
@@ -124,18 +258,27 @@
       );
     }
     if (!sets.length || sets.some((r) => !r?.done || !validRow(s, r))) {
-      const prompt = started && !afterBreak ? nextRepGoal(s, sets, prevRows, sessions, goal) : goal;
-      return result('build', prompt);
+      const first = sets[0];
+      const step = first?.w && validWeight(s, first) ? weightStep(pounds(first), options) : null;
+      const fallback =
+        step?.extra && !afterBreak && sets.every((r) => !r?.w || pounds(r) === pounds(first))
+          ? `At ${pounds(first)} lb, build to ${s.max + step.extra} clean reps per set before ${step.next} lb (${step.label}).`
+          : goal;
+      return started && !afterBreak
+        ? inProgress(s, sets, prevRows, options, fallback)
+        : result('build', fallback);
     }
     const weight = pounds(sets[0]);
-    if (sets.some((r) => pounds(r) !== weight))
-      return result('mixed', 'Weights varied. Try one comfortable weight across all sets first.');
+    const history = sessions.length ? sessions : prevRows.length ? [{ rows: prevRows, date: null }] : [];
+    const visits = started ? [{ rows: sets, date: options.date || today }, ...history] : history;
+    if (sets.some((r) => pounds(r) !== weight)) return mixedAdvice(s, sets, visits, count, when, options);
     if (weight === 0) return result('build', 'Keep using bodyweight until all sets feel controlled.');
-    const visits = started ? [{ rows: sets, date: options.date || today }, ...sessions] : sessions;
     const change = trend(s, visits, weight, expected);
     const low = sets.some((r) => Number(r.r) < s.min);
-    const short = sets.findIndex((r) => Number(r.r) < s.max);
-    if (short !== -1 && change?.kind === 'decline') {
+    const step = weightStep(weight, options);
+    const ceiling = s.max + (step?.extra || 0);
+    const targetIndex = nextRepIndex(sets, ceiling);
+    if (targetIndex !== -1 && change?.kind === 'decline') {
       return result(
         'decline',
         change.sequence + ' reps at ' + weight + ' lb. Consider one fewer set while you recover.'
@@ -157,47 +300,55 @@
       return result('hold', when + ' · Try a lighter weight to reach ' + s.min + ' clean reps per set.');
     if (count > expected)
       return result('volume', when + ' · Keep ' + weight + ' lb while you build to ' + count + ' sets.');
-    if (short !== -1) {
-      if (change?.kind === 'plateau')
+
+    const extra = step?.extra > 0;
+    const targetText = step ? `${step.next} lb (${step.label})` : 'one small step';
+    if (targetIndex !== -1) {
+      const index = nextRepIndex(sets.slice(0, count), ceiling);
+      if (index === -1)
         return result(
-          'plateau',
-          'Same rep total three times at ' + weight + ' lb. Check rest and form before adding weight.'
+          'hold',
+          `Keep ${weight} lb. Aim for ${ceiling} reps on each of your ${count} sets.`
         );
-      const target =
-        short < count
-          ? Number(sets[short].r) + 1 + ' reps on set ' + (short + 1)
-          : s.max + ' reps per set';
-      if (change?.kind === 'rising')
-        return result(
-          'rising',
-          change.sequence + ' reps at ' + weight + ' lb. Stay here and aim for ' + target + '.'
-        );
-      return result('hold', when + ' · Keep ' + weight + ' lb. Aim for ' + target + '.');
-    }
-    const next = elite
-      ? eliteLoads[eliteLoads.indexOf(weight) + 1]
-      : validIncrement(increment)
-        ? Number((weight + increment).toFixed(6))
+      const target = Math.min(ceiling, Number(sets[index].r) + 1);
+      const reminder = extra
+        ? `Build to ${ceiling} clean reps at ${weight} lb before trying ${targetText}.`
         : null;
-    if (weight >= limit || next > limit)
+      if (change?.kind === 'plateau') {
+        return {
+          kind: 'plateau',
+          text: 'Reps flat for 3 sessions. Check rest and form. ' + (reminder || `Keep ${weight} lb.`),
+          reminder,
+        };
+      }
+      const rising = change?.kind === 'rising';
+      const lead = rising ? `${change.sequence} reps. ` : '';
+      const nextGoal = extra ? ` Build to ${ceiling} each before ${targetText}.` : '';
+      const message = `${lead}Keep ${weight} lb. Aim for ${target} reps on set ${index + 1}.${nextGoal}`;
+      return {
+        kind: rising ? 'rising' : 'hold',
+        text: message,
+        repGoal: { index, target, weight },
+        stepLabel: extra ? step.label : null,
+        reminder,
+      };
+    }
+    if (!step && (weight >= limit || validIncrement(increment) || elite))
       return result('cap', 'At your weight limit, ' + (harder[s.id] || 'add one controlled rep') + '.');
-    if (elite && next - weight === 5)
+    if (count !== expected || !repeated(s, visits, ceiling)) {
+      const text = `Repeat ${ceiling} reps on each set at ${weight} lb before trying ${targetText}.`;
+      return { kind: 'confirm', text: when + ' · ' + text, reminder: text };
+    }
+    if (!step)
       return result(
         'increase',
-        when +
-          ' · ' +
-          next +
-          ' lb each is a 5 lb jump. Keep ' +
-          weight +
-          ' lb if you can’t do ' +
-          s.min +
-          ' clean reps with reserve.'
+        when + ' · Try one small step above ' + weight + ' lb if you had clean reps in reserve.'
       );
-    const step = next ? next + ' lb each' : 'one small step above ' + weight + ' lb';
+    if (extra && count > 1) return stagedPlan(when, step, weight, 1, count, s, 'Try');
     return result(
       'increase',
-      when + ' · Try ' + step + ' if form stayed clean and you had reps in reserve.'
+      `${when} · Try ${step.next} lb each (${step.label}) on all sets if you had clean reps in reserve.`
     );
   }
-  Object.assign(window.Tracker, { progression, validIncrement });
+  Object.assign(window.Tracker, { progression, validIncrement, weightStep, plannedChanges });
 })();

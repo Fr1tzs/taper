@@ -835,10 +835,30 @@ nav button[aria-current='false'] {
   width: 24px;
   height: 24px;
 }
+.adviceRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-inline: var(--edge);
+  flex-wrap: wrap;
+}
+.applyPlan[hidden] {
+  display: none;
+}
+.applyPlan {
+  min-height: 44px;
+  margin: 3px 0;
+  padding: 0 14px;
+  background: var(--ink);
+  color: white;
+  font-size: 16px;
+  font-weight: 650;
+}
 #advice {
   display: grid;
   place-items: center;
-  padding: 4px var(--edge);
+  padding: 4px 0;
   font-size: 16px;
   min-height: 34px;
   color: #50565b;
@@ -849,6 +869,7 @@ nav button[aria-current='false'] {
   color: var(--deep);
   font-weight: 650;
 }
+#advice[data-kind='trial'],
 #advice[data-kind='increase'] {
   color: var(--green);
   font-weight: 700;
