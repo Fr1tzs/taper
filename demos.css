@@ -1,0 +1,43 @@
+#demoDialog {
+  --inset: clamp(16px, 3vw, 24px);
+  width: min(720px, 94vw);
+  width: min(720px, 94vw, max(360px, 100dvh));
+  max-height: 92vh;
+  max-height: 92dvh;
+  overscroll-behavior: contain;
+}
+#demoDialog .modalHead { position: static; gap: 12px; padding-left: var(--inset); border: 0 }
+#demoDialog .icon { background: var(--bg); border-radius: 50% }
+#demoDialog [hidden] { display: none }
+.demoPlayer { position: relative; width: 100%; aspect-ratio: 16/9; min-height: 200px; background: var(--ink) }
+.demoPlayer iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0 }
+.demoOffline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--peach);
+  color: var(--deep);
+  padding: 20px var(--inset);
+  font-size: 15px;
+}
+.demoCue { padding: 17px var(--inset); font-size: 16px; color: var(--ink); line-height: 1.5 }
+.demoSource {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  border-top: 1px solid var(--rule);
+  padding: 8px var(--inset);
+}
+.demoSource small { padding-block: 7px }
+.demoSource a { color: var(--deep); font-size: 14px; white-space: nowrap; gap: 6px }
+@media (hover:hover) {
+  #demoDialog .icon:hover { background: var(--rule) }
+  .demoSource a:hover { text-decoration: underline }
+}
+@media (max-width: 520px) {
+  #demoTitle { font-size: 19px }
+  .demoCue { font-size: 15px; padding-block: 14px }
+  .demoSource small { flex: 1 0 110px }
+}

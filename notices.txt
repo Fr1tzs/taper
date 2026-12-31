@@ -1,3 +1,11 @@
+Taper offline handwriting recognition
+
+The quantized model weights in digit-model.js were trained with affine
+augmentation on MNIST by Yann LeCun and Corinna Cortes, derived from NIST.
+Data source and attribution: https://keras.io/api/datasets/mnist/
+The model weights are licensed under Creative Commons Attribution-ShareAlike
+3.0. https://creativecommons.org/licenses/by-sa/3.0/
+
 ISC License
 
 Copyright (c) 2026 Lucide Icons and Contributors
