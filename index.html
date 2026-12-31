@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f7f5">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Taper">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="description" content="An eight-week dumbbell training log. Plan sessions, record sets, track progress and look up exercise demonstrations.">
+  <meta name="referrer" content="no-referrer">
+  <title>Taper · Training log</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-180.png">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="preload" href="./dmsans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./barlow.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./app.css">
+  <script src="./icons.js" defer></script>
+  <script src="./program.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+<header id="header"></header>
+<div id="alerts" role="status"></div>
+<main id="content"><noscript>Enable JavaScript to open your workout log.</noscript></main>
+<div id="restbar"></div>
+<dialog id="modal" aria-labelledby="modalTitle"></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<input type="file" id="restore" hidden accept="application/json,.json">
+</body>
+</html>
