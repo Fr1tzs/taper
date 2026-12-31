@@ -9,11 +9,11 @@ const esc=t=>String(t??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&a
 const label=(name,action,icon,extra='')=>`<button class="icon" type="button" title="${name}" aria-label="${name}" data-act="${action}" ${extra}>${ico(icon)}</button>`;
 const two=n=>String(n).padStart(2,'0');
 const cal=window.TrainingCalendar;
-let currentDate='', notesOpen=false;
+let currentDate='';
 const fmt=iso=>new Date(iso).toLocaleDateString('en-US',{month:'short',day:'numeric'});
 const key='taper.eight.v1';
 const blank=()=>({version:1,week:1,day:0,logs:{},dates:{}});
-let state=blank(), tab='Workout', openSlot=0, filter='All', search='', pending, toastTimeout, storageOK=true, blocked=false;
+let state=blank(), tab='Workout', filter='All', search='', pending, toastTimeout, storageOK=true, blocked=false;
 const sessions=Array.from({length:56},(_,n)=>({week:1+Math.floor(n/7),day:n%7}));
 const idOf=(w,d)=>w+'-'+d;
 const current=()=>idOf(state.week,state.day);
@@ -45,7 +45,9 @@ function validate(v){
   const time=n=>Number.isFinite(n)&&n>=0&&n<9e15;
   ok(obj(v)&&v.version===1&&obj(v.logs)&&obj(v.dates));
   getSession(v.week,v.day);
-  if(v.anchor!==undefined)ok(typeof v.anchor==='string'&&cal.reanchor({},1,v.anchor)===v.anchor);
+  if(v.anchor!==undefined)ok(cal.validDate(v.anchor));
+  if(v.restDate!==undefined)ok(cal.validDate(v.restDate));
+  for(const field of ['active','lastFinished'])if(v[field]!==undefined)ok(typeof v[field]==='string'&&/^[1-8]-[0-6]$/.test(v[field]));
   delete v.auto;delete v.rest;
   for(const [w,date] of Object.entries(v.dates))ok(/^[1-8]$/.test(w)&&typeof date==='string'&&(!date||/^\d{4}-\d{2}-\d{2}$/.test(date)));
   for(const [k,l] of Object.entries(v.logs)){
@@ -53,6 +55,9 @@ function validate(v){
     ok(Array.isArray(l.reflection)&&l.reflection.length===3&&l.reflection.every(t=>typeof t==='string'&&t.length<=4000));
     ok(typeof l.finished==='boolean'||time(l.finished));
     delete l.started;delete l.elapsed;
+    if(l.completedOn!==undefined)ok(cal.validDate(l.completedOn));
+    if(l.workedOn!==undefined)ok(cal.validDate(l.workedOn));
+    if(!l.completedOn&&typeof l.finished==='number'&&l.finished>1e11&&l.finished<253402214400000)l.completedOn=cal.stamp(new Date(l.finished));
     if(l.noteInk!==undefined)ok(Ink.valid(l.noteInk,true));
     const p=getSession(...k.split('-').map(Number));
     for(const [sid,n] of Object.entries(l.chosen))ok(p.slots.some(s=>String(s.id)===sid&&[s,...s.alternatives].some(a=>a.id===n)));
@@ -84,20 +89,22 @@ try {
 function selectDay(w,d){
   getSession(w,d);
   state.week=w;state.day=d;
-  tab='Workout';openSlot=0;
-  notesOpen=!!(log().notes||log().noteInk?.length);
-  if(log().finished)openSlot=-1;
-  else {
-    const i=activeSlots(plan(),log()).findIndex(s=>setCount(s,log())<s.sets);
-    if(i>=0)openSlot=i;
-  }
+  tab='Workout';log();
   save();render();window.scrollTo(0,0);
 }
-function next(){
-  if(state.day===6&&state.week===8){tab='Progress';render();window.scrollTo(0,0)}
-  else selectDay(state.week+(state.day===6?1:0),(state.day+1)%7);
+function noteActivity(l){
+  state.active=current();l.workedOn=cal.stamp();
+  delete state.restDate;
+}
+function complete(l){
+  l.finished=true;
+  l.completedOn=l.completedOn||cal.stamp();
+  state.lastFinished=current();
+  if(state.active===current())delete state.active;
+  delete state.restDate;
 }
 function goToday(){
+  delete state.previewFinal;
   const t=cal.today(state);
   currentDate=t.stamp;
   selectDay(t.week,t.day);
@@ -112,37 +119,44 @@ function dateChanged(event){
   goToday();
 }
 const video=id=>`<button type="button" class="demo" data-video="${id}" aria-label="Watch ${esc(moves[id].name)} demo">${ico('CirclePlay',19)}<span>Demo</span></button>`;
-function header(){
-  $('#header').innerHTML=`<div class="wrap top"><button class="brand" aria-label="Taper workout" data-act="Workout"><svg width="38" height="38" viewBox="0 0 41 40" aria-hidden="true">${Glyphs.brand}</svg>TAPER</button>
-  <nav>${[['Workout','Dumbbell'],['Progress','ChartNoAxesColumn'],['Library','Library']].map(([t,i])=>`<button data-act="${t}" aria-current="${tab===t?'page':'false'}">${ico(i,19)}${t}</button>`).join('')}</nav>
-  <div class="tools">${tab==='Workout'&&current()!==idOf(cal.today(state).week,cal.today(state).day)?`<button class="today" data-act="Workout">${ico('CalendarDays',17)}Today</button>`:''}${label('Settings','settings','Settings')}</div></div>`;
-}
+const slotName=(w,d)=>d===6?(getSession(w,d).optional?'Light':'Rest'):['Push','Legs','Pull'][d%3];
 const countWeek=w=>days.slice(0,6).filter((_,d)=>state.logs[idOf(w,d)]?.finished).length;
+const formatDay=iso=>new Date(iso+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
+function header(){
+  const today=cal.today(state);
+  const weeks=tab!=='Workout'?'':`<div class="weekbar" role="group" aria-label="Training week"><strong>Week</strong>
+    ${Array.from({length:8},(_,i)=>{
+      const w=i+1,count=countWeek(w);
+      return `<button data-act="week" data-w="${w}" aria-label="Week ${w}, ${count} of 6 workouts complete" aria-pressed="${state.week===w}" ${today.week===w?'aria-current="step"':''} class="${count===6?'complete':''}">${w}</button>`;
+    }).join('')}</div>`;
+  $('#header').innerHTML=`<div class="wrap top"><button class="brand" aria-label="Taper workout" data-act="Workout"><svg width="38" height="38" viewBox="0 0 41 40" aria-hidden="true">${Glyphs.brand}</svg>TAPER</button>
+  <nav>${[['Workout','Dumbbell'],['Progress','ChartNoAxesColumn'],['Library','Library']].map(([t,i])=>`<button data-act="${t}" aria-current="${tab===t?'page':'false'}">${ico(i,21)}${t}</button>`).join('')}</nav>
+  ${weeks}${label('Settings','settings','Settings')}</div>`;
+}
 function weekPanel(){
-  const w=state.week,p=plan(),count=countWeek(w),today=cal.today(state);
-  return `<aside class="schedule">
-  <div class="weekhead"><div><button class="weekselect" aria-label="Choose week, week ${w} of 8" data-act="weeks">Week ${w}<span>of 8</span>${ico('ChevronDown',18)}</button>
-  <div class="phase">${p.phase}<small>Week of ${fmt(cal.dateFor(state,w,0)+'T12:00:00')}</small></div></div>
-  <div class="arrows">${label('Previous week','week-','ChevronLeft',w===1?'disabled':'')}${label('Next week','week+','ChevronRight',w===8?'disabled':'')}</div></div>
-  <div class="daylist">${days.map((day,i)=>{
-    const sess=getSession(w,i),l=state.logs[idOf(w,i)],sel=i===state.day,short=i!==6?sess.title.split(' ')[0]:sess.optional?'Light':'Rest';
-    const icon=l?.finished?'CircleCheck':done(sess,l)?'CircleDashed':sel?'ChevronRight':'Circle';
-    return `<button data-act="day" data-d="${i}" ${today.week===w&&i===today.day?'aria-current="date"':''} class="day ${sel?'sel':''} ${l?.finished?'finished':''}" aria-label="${day}, ${sess.title}${l?.finished?', finished':''}" aria-pressed="${sel}">
-    <span>${day.slice(0,3)}</span><b class="full">${sess.title}</b><b class="short">${short}</b>${ico(icon,sel||l?.finished?20:16)}</button>`
-  }).join('')}</div>
-  <div class="weekly"><div>Weekly goal <strong>${count} / 6</strong></div><div class="bars">${Array.from({length:6},(_,i)=>`<i class="${i<count?'filled':''}"></i>`).join('')}</div></div>
-  <button class="guide" data-act="guide">${ico('BookOpen',19)}Program guide${ico('ChevronRight',16)}</button>
-  </aside>`;
+  const w=state.week,t=cal.today(state);
+  return `<div class="daylist" role="group" aria-label="Workouts in week ${w}">${days.map((_,i)=>{
+    const sess=getSession(w,i),l=state.logs[idOf(w,i)],here=t.week===w&&t.day===i;
+    return `<button data-act="day" data-d="${i}" ${here?'aria-current="step"':''} class="day ${l?.finished?'finished':''}" aria-label="Day ${i+1}, ${sess.title}${l?.finished?', finished':here?', today':''}" aria-pressed="${i===state.day}">
+    <span>Day ${i+1}</span><b>${slotName(w,i)}</b>${l?.finished?ico('Check',17):''}</button>`
+  }).join('')}</div>`;
 }
 function hero(){
   const p=plan(),l=log(),n=state.day%3,rest=!p.slots.length;
   const title=rest?'Rest day':p.optional?'Light legs & abs':['Push day','Leg day','Pull & neck'][n];
-  const desc=rest?'Take a breather and review your week.':p.optional?'Quads, hamstrings & abs':['Chest, shoulders & triceps','Quads, glutes, hamstrings & calves','Back, biceps, rear delts & neck'][n];
-  const today=cal.today(state),here=today.week===state.week&&today.day===state.day;
-  const stamp=cal.dateFor(state,state.week,state.day),date=fmt(stamp+'T12:00:00');
-  const warning=here&&stamp!==today.stamp?`<div class="archive">${today.stamp>stamp?'You’ve reached the end of week 8.':'Your program starts later.'} Showing ${date}. <button data-act="weeks">View weeks</button></div>`:'';
-  return `${warning}<section class="hero ${l.finished?'finished':''}"><div class="kicker"><i></i> ${here&&stamp===today.stamp?'Today <em>/</em> ':''}${days[state.day]}, ${date}</div><h1>${title}</h1><p>${desc}</p>
-  ${l.finished?`<div class="heroButtons"><span>${ico('CircleCheck',18)} Completed</span><button class="edit" data-act="edit">${ico('Pencil',16)} Edit</button><button class="edit" data-act="next">${current()==='8-6'?'View progress':'Next day'}${ico('ArrowRight',17)}</button></div>`:''}</section>`;
+  const desc=rest?'Take a breather and review your week.':p.optional?'Optional · Quads, hamstrings & abs':['Chest, shoulders & triceps','Quads, glutes, hamstrings & calves','Back, biceps, rear delts & neck'][n];
+  const today=cal.today(state),here=today.key===current();
+  const when=l.finished?('Completed'+(l.completedOn?' · '+formatDay(l.completedOn):'')):here&&!today.complete?formatDay(today.stamp):'Week '+state.week+' · Day '+(state.day+1);
+  let action='';
+  if(!here)action=`<button class="edit" data-act="Workout">${ico('ArrowLeft',20)}Today</button>`;
+  else if(!l.finished&&!rest&&!p.optional)action=`<button class="edit" data-act="defer">${ico('CalendarDays',20)}Rest today</button>`;
+  return `<section class="hero">
+  <div><div class="kicker"><i></i> ${when}</div><h1>${title}</h1><p>${desc}</p></div>
+  <div class="heroButtons">${l.finished?`<button class="edit" data-act="edit">${ico('Pencil',18)}Edit</button>`:''}${action}</div></section>`;
+}
+function pauseCard(t){
+  return `<section class="hero"><div><div class="kicker"><i></i> ${formatDay(t.stamp)}</div><h1>Rest day</h1><p>Your ${slotName(t.week,t.day).toLowerCase()} workout will be here when you return.</p></div>
+    <div class="heroButtons"><button class="edit" data-act="resume">Train today</button></div></section>`;
 }
 function previous(id){
   const before=(state.week-1)*7+state.day;
@@ -165,7 +179,7 @@ function setRows(s,l,slot){
         <input aria-label="${text}" data-field="${f}" data-row="${i}" data-id="${s.id}" inputmode="${f==='w'?'decimal':'numeric'}" type="text" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="${f==='w'?6:3}" value="${value}" placeholder="—" ${locked?'readonly':''}>
         <canvas class="digits" aria-hidden="true"></canvas>
         <button class="reading" type="button" tabindex="-1" ${locked?'disabled':''}></button>
-        ${locked?'':label('Clear '+text,'erase','X')}
+        ${l.finished?'':label('Clear '+text,'erase','X')}
       </div>`;
     }
     return `<div class="setrow ${r?.done?'logged':''}"><b>${i+1}</b>
@@ -174,7 +188,6 @@ function setRows(s,l,slot){
       <button class="tick" data-act="set" data-i="${slot}" data-row="${i}" aria-pressed="${!!r?.done}" aria-label="${r?.done?'Uncheck':'Complete'} set ${i+1} for ${moves[s.id].name}" ${l.finished?'disabled':''}>${ico('Check',22)}</button>
     </div>`
   }).join('')}
-  ${!l.finished&&setCount(s,l)<s.sets?`<div class="penHint">${ico('Pencil',15)} Write with Pencil or tap to type. Tap a reading to correct it.</div>`:''}
   ${last.length?`<div class="previous">Last time <b>${last.join(' &nbsp;·&nbsp; ')}</b></div>`:''}</div>`;
 }
 function getRow(d){
@@ -189,6 +202,8 @@ function attachInk(){
     const strokes=entry(l,d.id,d.row)?.ink?.[f]||[];
     function sync(){
       pad.classList.toggle('written',!!strokes.length);
+      const clear=pad.querySelector('[data-act=erase]');
+      if(clear)clear.disabled=!strokes.length&&!field.value;
       reading.textContent=field.value||'?';
       reading.setAttribute('aria-label',(field.readOnly?'Logged ':'Correct ')+field.getAttribute('aria-label')+', '+(field.value||'unreadable'));
     }
@@ -203,6 +218,7 @@ function attachInk(){
         if(points.length)r.ink[f]=points;else delete r.ink[f];
         field.value=r[f]=Ink.read(points,f==='w');
         field.removeAttribute('aria-invalid');
+        if(points.length)noteActivity(l);
         sync();save();
       }
     });
@@ -213,21 +229,28 @@ function attachInk(){
       delete field.dataset.changed;
       pad.classList.remove('typing');sync();
     });
-    field.addEventListener('input',()=>{field.dataset.changed='1'});
+    field.addEventListener('input',()=>{field.dataset.changed='1';sync()});
     field.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();field.blur()}});
     reading.addEventListener('click',type);
     const erase=pad.querySelector('[data-act=erase]');
     if(erase){
-      // On iPad, changing focus may hide this button before the synthetic click.
-      function clearBox(e){e.preventDefault();ink.clear();field.blur()}
+      function clearBox(e){
+        if(l.finished||erase.disabled||!erase.isConnected)return;
+        e.preventDefault();
+        const r=getRow(d);
+        if(r.done){
+          r.done=false;r[f]='';if(r.ink)delete r.ink[f];
+          save();render();
+        }else{ink.clear();field.blur()}
+      }
+      // A pen or touch can dismiss the keyboard before a click fires on iPad.
       erase.addEventListener('pointerdown',e=>e.preventDefault());
       erase.addEventListener('pointerup',clearBox);
       erase.addEventListener('click',e=>{if(!e.detail)clearBox(e)});
     }
   }
-  const details=$('.notes'),paper=$('#notePaper');
+  const paper=$('#notePaper');
   if(!paper)return;
-  details.addEventListener('toggle',()=>{if(details.isConnected)notesOpen=details.open});
   const undo=$('#undoNote'),clear=$('#clearNote'),strokes=l.noteInk||[];
   function tools(){undo.disabled=clear.disabled=!strokes.length}
   const note=Ink.bind(paper,strokes,{
@@ -243,33 +266,39 @@ function attachInk(){
   });
 }
 function notes(l){
-  return `<details class="notes" ${notesOpen?'open':''}><summary>${ico('NotebookPen',19)}Session notes${ico('ChevronDown',18)}</summary>
+  return `<section class="notes"><h2>${ico('NotebookPen',25)}Session notes</h2>
     <div class="noteTools"><span>${ico('Pencil',16)} Write with Apple Pencil</span>
       <button type="button" id="undoNote">${ico('RotateCcw',16)}Undo</button>
       <button type="button" id="clearNote">${ico('Trash2',16)}Clear</button></div>
     <canvas id="notePaper" aria-label="Handwritten session notes"></canvas>
-    <textarea maxlength="4000" aria-label="Session notes" data-notes rows="2" placeholder="Or type a note…">${esc(l.notes)}</textarea></details>`;
+    <textarea maxlength="4000" aria-label="Session notes" data-notes rows="2" placeholder="Or type a note…">${esc(l.notes)}</textarea></section>`;
 }
 function exerciseCard(base,i){
-  const l=log(),s=getSlot(base,l),m=moves[s.id],expanded=i===openSlot,checked=setCount(s,l);
-  return `<article class="lift ${expanded?'expanded':''} ${checked===s.sets?'complete':''}" id="lift${i}">
-  <div class="liftHead"><button data-act="expand" data-i="${i}" class="liftName" aria-expanded="${expanded}"><span class="number">${checked===s.sets?ico('CircleCheck',25):two(i+1)}</span>
-  <div><h3>${m.name}</h3><div class="target">${s.sets} sets × ${reps(s)}</div></div></button>
-  ${base.alternatives.length&&!l.finished?label('Swap '+m.name,'swap','ArrowLeftRight',`data-i="${i}"`):''}${video(s.id)}${label((expanded?'Collapse ':'Expand ')+m.name,'expand',expanded?'ChevronUp':'ChevronDown',`data-i="${i}"`)}
+  const l=log(),s=getSlot(base,l),m=moves[s.id],checked=setCount(s,l);
+  return `<article class="lift ${checked===s.sets?'complete':''}" id="lift${i}">
+  <div class="liftHead"><div class="liftName"><span class="number">${checked===s.sets?ico('CircleCheck',34):two(i+1)}</span>
+  <div><h3>${m.name}</h3><div class="target">${s.sets} sets × ${reps(s)}</div></div></div>
+  ${base.alternatives.length&&!l.finished?label('Swap '+m.name,'swap','ArrowLeftRight',`data-i="${i}"`):''}${video(s.id)}
   </div>
-  ${expanded?`<div class="liftBody">${setRows(s,l,i)}
-  <div class="cue">${ico('Info',17)}<span>${m.cue}</span></div></div>`:''}
+  <div class="liftBody">${setRows(s,l,i)}
+  <div class="cue">${ico('Info',20)}<span>${m.cue}</span></div></div>
   </article>`;
 }
 function workout(){
-  const p=plan(),l=log(),rest=!p.slots.length;
+  const p=plan(),l=log(),rest=!p.slots.length,today=cal.today(state);
+  if(today.key===current()&&state.restDate===today.stamp&&!l.finished&&state.day<6)return weekPanel()+pauseCard(today);
+  if(today.complete&&today.key===current()&&!state.previewFinal)return weekPanel()+`<section class="hero"><div>
+    <div class="kicker"><i></i> 48 workouts</div><h1>Plan complete</h1><p>All eight training weeks are saved.</p></div>
+    <div class="heroButtons"><button class="edit" data-act="finalDay">View day 7</button><button class="edit" data-act="Progress">Progress</button></div></section>`;
   const checkin=`<section class="panel reflections"><h2>Weekly check-in</h2>${['Which lift felt easier?','Any soreness by the next session?','What will you adjust next week?'].map((q,i)=>`<label>${q}<textarea data-ref="${i}" maxlength="4000" rows="2" placeholder="Add a note…">${esc(l.reflection[i])}</textarea></label>`).join('')}${!l.finished?'<button data-act="checkin" class="primary">Finish check-in</button>':''}</section>`;
   const lifts=`<div class="listhead"><h2>Exercises <small>${p.slots.length}</small></h2><div class="progressText">${done(p,l)} / ${total(p,l)} sets <progress aria-label="Sets completed" value="${done(p,l)}" max="${total(p,l)}"></progress></div></div>
   ${p.slots.map(exerciseCard).join('')}
   <div class="effort">${ico('Target',19)}${p.effort}${p.optional?' · Optional session':''}<button data-act="guide">Training tips ${ico('ChevronRight',16)}</button></div>
   `;
   const finishButton=!rest&&!l.finished?`<button class="finish" data-act="finish">Finish workout ${ico('Check',19)}</button>`:'';
-  return `<div class="training">${weekPanel()}<div class="session">${hero()}${rest?checkin:lifts}${notes(l)}${finishButton}</div></div>`;
+  return `${weekPanel()}<div class="session">${hero()}${rest?checkin:lifts}${notes(l)}${finishButton}
+    ${l.finished?`<div class="saved">${ico('CircleCheck',24)}${rest?'Check-in saved':'Workout saved'}<button data-act="edit">Edit</button></div>`:''}
+    </div>`;
 }
 
 function libraryCards(){
@@ -290,11 +319,10 @@ function historyFor(id){
     const s=activeSlots(getSession(w,d),l).find(s=>s.id===id);
     if(!s||!setCount(s,l))continue;
     const rows=l.entries[id].filter(r=>r?.done);
-    data.push(`<button class="past" data-act="jump" data-key="${idOf(w,d)}"><b>W${w} · ${days[d].slice(0,3)}</b><span>${rows.map(r=>(weighted(id)?esc(r.w)+' lb × ':'')+esc(r.r)+(id===10?'s':'')).join('  /  ')}</span>${ico('ChevronRight',17)}</button>`);
+    data.push(`<button class="past" data-act="jump" data-key="${idOf(w,d)}"><b>W${w} · Day ${d+1}${l.completedOn?`<small>${fmt(l.completedOn+'T12:00:00')}</small>`:''}</b><span>${rows.map(r=>(weighted(id)?esc(r.w)+' lb × ':'')+esc(r.r)+(id===10?'s':'')).join('  /  ')}</span>${ico('ChevronRight',17)}</button>`);
   }
-  return data.reverse().join('')||'<p class="empty">Check off a set to see your exercise history here.</p>';
+  return data.length?`<section class="historyLift"><h3>${moves[id].name}</h3>${data.reverse().join('')}</section>`:'';
 }
-let historyId=0;
 function progress(){
   const tally=sessions.map(({week,day})=>{
     const p=getSession(week,day),l=state.logs[idOf(week,day)];
@@ -304,11 +332,11 @@ function progress(){
   const sum=tally.reduce((a,b)=>a+b.n,0);
   return `<div class="page"><div class="pageTitle"><div><div class="eyebrow">Eight-week program</div><h1>Progress</h1></div><button class="secondary" data-act="export">${ico('Download',19)}Export log</button></div>
   <div class="tracking"><section class="panel"><h2>Weekly training</h2><p>${completed} workouts finished · ${sum} sets logged</p>
-  <div class="matrix"><div></div>${days.map(d=>`<span>${d.slice(0,2)}</span>`).join('')}
-  ${tally.map(t=>`${t.d===0?`<b>W${t.w}</b>`:''}<button data-act="jump" data-key="${t.key}" aria-label="Week ${t.w} ${days[t.d]}, ${t.finished?'complete':t.n+' logged'}" class="${t.finished?'achieved':t.n?'underway':''} ${t.key===current()?'picked':''}">${t.finished?ico('Check',16):t.n||(!t.training?'R':'·')}</button>`).join('')}</div>
-  <small>Tap a day to view it. Numbers show sets in progress. R marks rest days.</small></section>
+  <div class="matrix"><div></div>${days.map((_,i)=>`<span>D${i+1}</span>`).join('')}
+  ${tally.map(t=>`${t.d===0?`<b>W${t.w}</b>`:''}<button data-act="jump" data-key="${t.key}" aria-label="Week ${t.w} Day ${t.d+1}, ${t.finished?'complete':t.n+' logged'}" class="${t.finished?'achieved':t.n?'underway':''} ${t.key===current()?'picked':''}">${t.finished?ico('Check',16):t.n||(!t.training?'R':'·')}</button>`).join('')}</div>
+  <small>Tap a day to open it. Numbers count logged sets. Day 7 is for rest or an optional light session.</small></section>
   <section class="panel"><h2>Exercise history</h2><p>Completed sets by session</p>
-  <select id="history" aria-label="Exercise history">${moves.map(m=>`<option value="${m.id}" ${m.id===historyId?'selected':''}>${m.name}</option>`).join('')}</select><div id="sessions">${historyFor(historyId)}</div></section></div></div>`;
+  <div id="sessions">${moves.map(m=>historyFor(m.id)).join('')||'<p class="empty">Check off a set to see it here.</p>'}</div></section></div></div>`;
 }
 function render(){
   Ink.reset();header();
@@ -322,15 +350,9 @@ function dialog(title,body){
   if(!mod.open)mod.showModal();
   mod.scrollTop=0;
 }
-function weeks(){
-  dialog('Choose week',`<div class="weekGrid">${Array.from({length:8},(_,n)=>{
-    const w=n+1;
-    return `<button data-act="week" data-w="${w}" class="choice ${w===state.week?'chosen':''}"><b>Week ${w}</b><small>${getSession(w,0).phase}</small><span>${countWeek(w)} / 6 finished</span></button>`
-  }).join('')}</div>
-  <label class="date">Week ${state.week} starts <input type="date" id="weekDate" value="${cal.dateFor(state,state.week,0)}"></label><small>Workout opens on today’s weekday. The plan advances each Monday and stops at week 8. Pick a date to set the Monday of this week. Your logs stay with their program days.</small>`);
-}
 function settings(){
-  dialog('Settings',`<h3>Apple Pencil</h3><p>Write a number in each box, leaving a gap between digits. Tap the small reading to correct it without losing your ink. Tap × while editing to clear the box. Recognition runs on this device.</p>
+  dialog('Settings',`<h3>Apple Pencil</h3><p>Write a number in each box, leaving a gap between digits. Tap the small reading to correct it without losing your ink. Tap × to clear just that box. Check off the last set to save the workout automatically. Recognition runs on this device.</p>
+  <h3>Flexible weeks</h3><p>Begin on any weekday. Missed days leave your next workout in place. After six workouts, day 7 is for recovery. Tap a week or day to look ahead, and tap Workout to return.</p>
   <h3>Save your training</h3><p>Weights, reps and notes stay in this app on this device. Export a backup before clearing site data, switching devices or moving from Safari to the Home Screen app.</p>
   <div class="row"><button class="secondary" data-act="export">${ico('Download',18)}Export log</button><button class="secondary" data-act="restore">${ico('Upload',18)}Restore log</button></div>
   <h3>Install on iPad</h3><p>In Safari, tap Share, then Add to Home Screen. Look in View More if needed. Enable Open as Web App if available and tap Add.</p>
@@ -343,9 +365,9 @@ function settings(){
   })();
 }
 function guide(){
-  dialog('Program guide',`<h3>Eight weeks, three workouts</h3><p>Repeat Push, Legs, then Pull & neck twice each week. Start with an easy warm-up set. If you miss a day, resume where you left off. Avoid doubling up.</p>
-  <h3>Weeks 1–2 · Learn the lifts</h3><p>Start with two working sets. Leave about three clean reps in reserve. Use Sunday to rest and check in.</p>
-  <h3>Weeks 3–4 · Build volume</h3><p>Add the listed sets if recovered. Leave two good reps in reserve. Sunday is optional, with three reps to spare.</p>
+  dialog('Program guide',`<h3>Eight flexible training weeks</h3><p>Repeat Push, Legs, then Pull & neck twice per training week. Start on any weekday with an easy warm-up set. Missing a day leaves your place saved. Avoid doubling up.</p><p>Complete all sets or use Finish workout to end a partial session. Your next workout appears the next day. Day 7 is a recovery day after six completed workouts. The next week follows automatically, even if you leave the check-in blank.</p>
+  <h3>Weeks 1–2 · Learn the lifts</h3><p>Start with two working sets. Leave about three clean reps in reserve. Use day 7 to rest and check in.</p>
+  <h3>Weeks 3–4 · Build volume</h3><p>Add the listed sets if recovered. Leave two good reps in reserve. Day 7 is optional, with three reps to spare.</p>
   <h3>Weeks 5–8 · Add reps or weight</h3><p>Leave one or two clean reps in reserve. If recovery suffers, go back to the previous number of sets. Once you hit the top of the range in every set with good form, add the smallest weight increment. At 50 lb, add reps or use a harder variation.</p>
   <h3>Log one set at a time</h3><p>Write pounds per dumbbell and reps. Check each reading before logging. Tap a box to type instead. For a single-sided move, do both sides before checking the set and record reps per side. Rest 2–3 minutes on big lifts and 1–2 minutes on smaller exercises.</p>
   <h3>Neck holds</h3><p>Use gentle hand pressure only. Breathe normally and keep your head still. Log seconds per side. Skip if you have neck problems or a recent injury until cleared by a clinician. Stop and seek medical advice for pain, dizziness, tingling or numbness.</p>
@@ -354,7 +376,7 @@ function guide(){
 function exportLog(){
   const raw=blocked?localStorage.getItem(key):JSON.stringify(state);
   const u=URL.createObjectURL(new Blob([raw],{type:'application/json'})),a=document.createElement('a');
-  a.download='taper-'+cal.today(state).stamp+'.json';a.href=u;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+  a.download='taper-'+cal.stamp()+'.json';a.href=u;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
 }
 $('#restore').addEventListener('change',async e=>{
   const f=e.target.files[0];e.target.value='';if(!f)return;
@@ -376,17 +398,16 @@ function mark(i,j){
     if(!validRow(s,r)){
       const needW=!validWeight(s,r);
       const name=needW?'weight per dumbbell':s.id===10?'seconds per side':'rep count';
-      const field=$(`[data-row="${j}"][data-field="${needW?'w':'r'}"]`);
+      const field=$(`#lift${i} [data-row="${j}"][data-field="${needW?'w':'r'}"]`);
       field?.focus();field?.setAttribute('aria-invalid','true');toast('Enter a valid '+name+' first.');return;
     }
     r.done=true;
-    if(setCount(s,l)===s.sets){
-      const nextOpen=activeSlots(p,l).findIndex(x=>setCount(x,l)<x.sets);
-      if(nextOpen>=0)openSlot=nextOpen;
-    }
-
   }
+  noteActivity(l);
+  const all=done(p,l)===total(p,l);
+  if(all)complete(l);
   save();render();
+  if(all)toast('All sets complete. Workout saved.');
 }
 function finish(){
   const p=plan(),l=log();
@@ -396,7 +417,7 @@ function finish(){
 }
 function closeModal(){if(mod.open)mod.close()}
 function finishNow(){
-  closeModal();log().finished=true;openSlot=-1;save();render();window.scrollTo(0,0);toast(plan().slots.length?'Workout saved':'Check-in saved')
+  closeModal();complete(log());save();render();window.scrollTo(0,0);toast(plan().slots.length?'Workout saved':'Check-in saved')
 }
 function updateScreen(){save();render()}
 document.addEventListener('input',e=>{
@@ -407,22 +428,11 @@ document.addEventListener('input',e=>{
     if(r.done||log().finished)return;
     el.removeAttribute('aria-invalid');
     el.value=d.field==='w'?el.value.replace(/[^\d.,]/g,'').replace(',','.').replace(/(\..*)\./g,'$1'):el.value.replace(/\D/g,'');
-    r[d.field]=el.value;
+    r[d.field]=el.value;if(el.value)noteActivity(log());
   }else if(d.ref!==undefined)log().reflection[d.ref]=el.value;
   else if(d.notes!==undefined)log().notes=el.value;
   else return;
   save();
-});
-document.addEventListener('change',e=>{
-  const x=e.target;
-  if(x.id==='weekDate'){
-    if(cal.reanchor(state,state.week,x.value)){
-      state.dates[state.week]=cal.dateFor(state,state.week,0);
-      updateScreen();
-    }
-    x.value=cal.dateFor(state,state.week,0);
-  }
-  if(x.id==='history'){historyId=+x.value;$('#sessions').innerHTML=historyFor(historyId)}
 });
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');
@@ -431,18 +441,19 @@ document.addEventListener('click',e=>{
   switch(a){
     case 'Workout':goToday();break;
     case 'Library':case 'Progress':tab=a;render();window.scrollTo(0,0);break;
-    case 'day':selectDay(state.week,+d.d);break;
-    case 'week+':case 'week-':selectDay(state.week+(a==='week+'?1:-1),state.day);break;
-    case 'week':closeModal();selectDay(+d.w,state.day);break;
-    case 'weeks':weeks();break;
-    case 'jump':selectDay(...d.key.split('-').map(Number));break;
-    case 'next':next();break;
-    case 'edit':log().finished=false;openSlot=0;updateScreen();break;
-    case 'expand':openSlot=openSlot===i?-1:i;render();if(openSlot>=0){
-      const box=$('#lift'+i);if(box.getBoundingClientRect().top<0||box.getBoundingClientRect().bottom>innerHeight-75)box.scrollIntoView({block:'center'});
-    }break;
+    case 'day':if(state.week===8&&+d.d===6)state.previewFinal=true;selectDay(state.week,+d.d);break;
+    case 'week':{
+      const w=+d.w,t=cal.today(state);
+      const pending=days.findIndex((_,n)=>n<6&&!state.logs[idOf(w,n)]?.finished);
+      selectDay(w,t.week===w?t.day:Math.max(0,pending));break;
+    }
+    case 'defer':state.restDate=cal.stamp();updateScreen();window.scrollTo(0,0);break;
+    case 'resume':delete state.restDate;updateScreen();break;
+    case 'finalDay':state.previewFinal=true;render();break;
+    case 'jump':if(d.key==='8-6')state.previewFinal=true;selectDay(...d.key.split('-').map(Number));break;
+    case 'edit':log().finished=false;noteActivity(log());updateScreen();break;
     case 'swap':chooseSwap(i);break;
-    case 'choose':log().chosen[d.base]=+d.id;openSlot=plan().slots.findIndex(x=>x.id===+d.base);closeModal();updateScreen();break;
+    case 'choose':log().chosen[d.base]=+d.id;closeModal();updateScreen();break;
     case 'set':mark(i,+d.row);break;
     case 'finish':finish();break;
     case 'checkin':case 'confirm':finishNow();break;
@@ -463,7 +474,7 @@ window.addEventListener('storage',e=>{
       const {week,day}=state;
       state=validate(JSON.parse(e.newValue));
       state.week=week;state.day=day;
-      if(log().finished)openSlot=-1;
+
       render()
     }catch{toast('Another tab changed your log. Reload to review.')}
   }

@@ -102,10 +102,31 @@ function simplify(s,tolerance){
   return s.filter((_,i)=>keep[i-i%2]);
 }
 
-let active=null;
+let active=null,glide=0;
+// The writing surface must capture vertical Pencil strokes. A finger swipe
+// across it should still carry on down the list when the finger is lifted.
+function stopGlide(){
+  if(glide)cancelAnimationFrame(glide);
+  glide=0;
+}
+function coast(speed){
+  stopGlide();
+  let last=performance.now();
+  function move(now){
+    const dt=Math.max(1,Math.min(40,now-last));
+    last=now;
+    const before=window.scrollY;
+    window.scrollBy(0,speed*dt);
+    speed*=Math.exp(-dt/215);
+    glide=Math.abs(speed)>.075&&window.scrollY!==before?requestAnimationFrame(move):0;
+  }
+  glide=requestAnimationFrame(move);
+}
+for(const event of ['pointerdown','wheel','keydown','visibilitychange'])document.addEventListener(event,stopGlide,{capture:true,passive:true});
 const pads=new WeakMap();
 const observer=new ResizeObserver(entries=>{for(const {target} of entries)pads.get(target)?.redraw()});
 function reset(){
+  stopGlide();
   observer.disconnect();
   if(active)active.cancel();
 }
@@ -169,7 +190,7 @@ function bind(canvas,strokes,options) {
     if(document.activeElement?.matches('input,textarea'))document.activeElement.blur();
     active=api;api.pen=isPen;
     try{canvas.setPointerCapture(e.pointerId)}catch{}
-    start={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false,last:e.clientY};
+    start={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false,last:e.clientY,at:e.timeStamp,speed:0};
     // Finger input scrolls or opens the keyboard. Ignore additional palm
     // contacts while the pen is active. A mouse can also draw or click.
     if(e.pointerType==='touch')return;
@@ -180,7 +201,12 @@ function bind(canvas,strokes,options) {
     if(!start||e.pointerId!==start.id)return;
     if(Math.hypot(e.clientX-start.x,e.clientY-start.y)>4)start.moved=true;
     if(!stroke){
-      if(start.moved)window.scrollBy(0,start.last-e.clientY);
+      if(start.moved){
+        const dy=start.last-e.clientY,dt=e.timeStamp-start.at;
+        if(dt>1)start.speed=dt>100?0:Math.max(-3,Math.min(3,.4*start.speed+.6*dy/dt));
+        start.at=e.timeStamp;
+        window.scrollBy(0,dy);
+      }
       start.last=e.clientY;return;
     }
     const events=e.getCoalescedEvents?.()||[];
@@ -190,6 +216,7 @@ function bind(canvas,strokes,options) {
   function end(e){
     if(!start||e.pointerId!==start.id)return;
     if(e.type==='pointercancel'){api.cancel();return}
+    if(!stroke&&start.moved&&e.type==='pointerup'&&e.timeStamp-start.at<65&&Math.abs(start.speed)>.25)coast(start.speed);
     if(stroke&&e.type==='pointerup')sample(e);
     const wasTap=!start.moved&&!api.pen;
     const s=stroke;
