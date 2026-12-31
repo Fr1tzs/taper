@@ -143,10 +143,10 @@ test('carry-forward uses latest completed rows per active exercise, ignores ink 
   const before = structuredClone(state);
   const carry = carryForward(state);
   assert.deepEqual(structuredClone(carry),{
-    0:[recorded('27.5','10'),recorded('25','9')],
-    2:[recorded('','15')],3:[recorded('','8')],7:[recorded('15','9')]
+    0:[null,recorded('27.5','10'),recorded('25','9')],
+    2:[recorded('','15'),null],3:[recorded('','8'),null],7:[recorded('15','9')]
   });
-  assert.notEqual(carry[0][0],recent.entries[0][1]);
+  assert.notEqual(carry[0][1],recent.entries[0][1]);
   assert.deepEqual(structuredClone(state),before);
 });
 
