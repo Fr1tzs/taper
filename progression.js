@@ -1,7 +1,25 @@
 (() => {
   'use strict';
-  const { weighted, validRow, pounds, limit } = window.Tracker;
+  const { weighted, validRow, validWeight, pounds, limit } = window.Tracker;
   const { validDate, stamp } = window.TrainingCalendar;
+  // PowerBlock Elite EXP Stage 1. The handle and each rail accept zero,
+  // one or two micro weights. A flat +2.5 would invent four settings.
+  // https://powerblock.com/pages/elite-exp-weight-range-guide/
+  const eliteLoads = Object.freeze([5, 7.5, 10, 15, 17.5, 20, 25, 27.5, 30, 35, 37.5, 40, 45, 47.5, 50]);
+  const minimum = eliteLoads[0];
+  function checkEquipment(s, sets, started) {
+    const row = sets.find(
+      (r) =>
+        r?.w && validWeight(s, r) && !(s.id === 15 && pounds(r) === 0) && !eliteLoads.includes(pounds(r))
+    );
+    if (!row) return null;
+    const lb = pounds(row);
+    const upper = eliteLoads.findIndex((weight) => weight > lb);
+    const available =
+      upper > 0 ? eliteLoads[upper - 1] + ' or ' + eliteLoads[upper] + ' lb' : '5 lb minimum';
+    const prefix = started ? 'Check ' + lb + ' lb.' : 'Last entry was ' + lb + ' lb.';
+    return result('check', prefix + ' Elite EXP settings · ' + available + ' per dumbbell.');
+  }
   const breakDays = 14;
   const result = (kind, text) => ({ kind, text });
   const validIncrement = (step) =>
@@ -79,6 +97,7 @@
   function progression(s, prevRows = [], currentRows = [], nextSets = s.sets, options = {}) {
     if (!weighted(s.id) || s.unit === 'sec') return result('none', '');
     const { sessions = [], increment, today = stamp() } = options;
+    const elite = options.equipment === 'elite';
     const started = currentRows.some(hasInput);
     const rows = started ? currentRows : prevRows;
     const expected = started ? s.sets : rows.length;
@@ -88,8 +107,17 @@
     const goal = 'Build to ' + s.max + ' clean reps on every set before adding weight.';
     if (sets.some((r) => r?.w && pounds(r) > limit))
       return result('cap', 'Check the weight. Enter pounds per dumbbell, up to 50 lb.');
+    if (elite) {
+      const check = checkEquipment(s, sets, started);
+      if (check) return check;
+    }
     const afterBreak = gap(today, sessions[0]?.date) >= breakDays;
     if (!started && afterBreak) {
+      if (elite && sets.some((r) => r?.done && pounds(r) <= minimum))
+        return result(
+          'return',
+          'Two weeks or more since this lift. Ease back in with fewer reps and leave some in reserve.'
+        );
       return result(
         'return',
         'Two weeks or more since this lift. Start lighter and leave reps in reserve.'
@@ -113,6 +141,18 @@
         change.sequence + ' reps at ' + weight + ' lb. Consider one fewer set while you recover.'
       );
     }
+    if (low && elite && weight === minimum)
+      return result('hold', '5 lb is the lightest setting. Try fewer clean reps or an easier variation.');
+    if (low && elite)
+      return result(
+        'hold',
+        when +
+          ' · Try ' +
+          eliteLoads[eliteLoads.indexOf(weight) - 1] +
+          ' lb each to reach ' +
+          s.min +
+          ' clean reps.'
+      );
     if (low)
       return result('hold', when + ' · Try a lighter weight to reach ' + s.min + ' clean reps per set.');
     if (count > expected)
@@ -134,9 +174,25 @@
         );
       return result('hold', when + ' · Keep ' + weight + ' lb. Aim for ' + target + '.');
     }
-    const next = validIncrement(increment) ? Number((weight + increment).toFixed(6)) : null;
+    const next = elite
+      ? eliteLoads[eliteLoads.indexOf(weight) + 1]
+      : validIncrement(increment)
+        ? Number((weight + increment).toFixed(6))
+        : null;
     if (weight >= limit || next > limit)
       return result('cap', 'At your weight limit, ' + (harder[s.id] || 'add one controlled rep') + '.');
+    if (elite && next - weight === 5)
+      return result(
+        'increase',
+        when +
+          ' · ' +
+          next +
+          ' lb each is a 5 lb jump. Keep ' +
+          weight +
+          ' lb if you can’t do ' +
+          s.min +
+          ' clean reps with reserve.'
+      );
     const step = next ? next + ' lb each' : 'one small step above ' + weight + ' lb';
     return result(
       'increase',

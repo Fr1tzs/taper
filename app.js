@@ -186,6 +186,7 @@
     const l = log();
     const result = Tracker.progression(s, prev, l.entries[s.id], nextSets, {
       sessions,
+      equipment: state.equipment,
       increment: state.increment,
       date: l.completedOn || l.workedOn,
     });
@@ -574,11 +575,15 @@
     dialog(
       'Settings',
       `<h3>Weight increases</h3>
-  <p id="stepHelp">Choose the smallest increase per dumbbell. “Any” leaves the next weight open. The limit is 50 lb each.</p>
-  <div class="filters steps" role="group" aria-label="Weight increase per dumbbell" aria-describedby="stepHelp">
-  ${[null, 1, 1.25, 2.5, 5].map((step) => `<button type="button" data-step="${step || ''}" aria-pressed="${state.increment === step}" ${history || blocked ? 'disabled' : ''}>${step ? step + ' lb' : 'Any'}</button>`).join('')}
+  <div class="filters equipment">
+    <button type="button" data-equipment="elite" aria-pressed="${state.equipment === 'elite'}" aria-describedby="eliteHelp" ${history || blocked ? 'disabled' : ''}>PowerBlock Elite EXP <span>5–50 lb each</span></button>
   </div>
-  <label class="otherStep">Other step in lb <input id="increment" type="text" inputmode="decimal" autocomplete="off" maxlength="5" placeholder="0.01–10" value="${state.increment ?? ''}" ${history || blocked ? 'disabled' : ''}></label>
+  <p id="eliteHelp">Steps are 2.5 lb except for four jumps of 5 lb. <a href="https://powerblock.com/pages/elite-exp-weight-range-guide/" target="_blank" rel="noopener noreferrer">PowerBlock weight chart</a></p>
+  <h3 id="stepHelp">Other dumbbells · fixed step</h3>
+  <div class="filters steps" role="group" aria-labelledby="stepHelp">
+  ${[null, 1, 1.25, 2.5, 5].map((step) => `<button type="button" data-step="${step || ''}" aria-pressed="${state.equipment === 'custom' && state.increment === step}" ${history || blocked ? 'disabled' : ''}>${step ? step + ' lb' : 'Any'}</button>`).join('')}
+  </div>
+  <label class="otherStep">Custom step in lb <input id="increment" type="text" inputmode="decimal" autocomplete="off" maxlength="5" placeholder="0.01–10" value="${state.equipment === 'custom' ? (state.increment ?? '') : ''}" ${history || blocked ? 'disabled' : ''}></label>
   <small id="stepStatus" role="status">${history ? 'Return to the current cycle to change this setting.' : ''}</small>
   <h3>Logging sets</h3><p>Enter the weight once on set 1. The remaining sets use it until you enter a different number, clear the weight, or finish that set. Reps always start blank.</p>
   <h3>Apple Pencil</h3><p>Write with your Pencil. Swipe left or right with a finger to change exercises. Recognition runs after a brief pause. Tap the small reading to correct it without losing your ink. Tap × to clear just that box. Sets save as soon as all required values are valid. Recognition runs on this device.</p>
@@ -590,26 +595,33 @@
     );
     const input = $('#increment'),
       status = $('#stepStatus');
-    function setStep(step) {
+    const eliteButton = $('[data-equipment="elite"]');
+    function setStep(step, equipment = 'custom') {
       if (history || blocked) return;
+      const elite = equipment === 'elite';
+      state.equipment = equipment;
       state.increment = step;
       input.value = step ?? '';
+      eliteButton.setAttribute('aria-pressed', String(elite));
       for (const b of $$('.steps button'))
-        b.setAttribute('aria-pressed', String((Number(b.dataset.step) || null) === step));
+        b.setAttribute('aria-pressed', String(!elite && (Number(b.dataset.step) || null) === step));
       changed();
       save();
       updateAdvice();
-      status.textContent = step
-        ? 'Next weight suggestions use ' + step + ' lb steps.'
-        : 'The app will suggest a small increase without a number.';
+      status.textContent = elite
+        ? 'Suggestions use your Elite EXP weight chart.'
+        : step
+          ? 'Next weight suggestions use ' + step + ' lb steps.'
+          : 'The app will suggest a small increase without a number.';
     }
+    eliteButton.addEventListener('click', () => setStep(null, 'elite'));
     for (const b of $$('.steps button'))
       b.addEventListener('click', () => setStep(Number(b.dataset.step) || null));
     input.addEventListener('change', () => {
       const value = input.value.trim().replace(',', '.');
       if (!value) return setStep(null);
       if (!/^\d*(\.\d{1,2})?$/.test(value) || !Tracker.validIncrement(Number(value))) {
-        input.value = state.increment ?? '';
+        input.value = state.equipment === 'custom' ? (state.increment ?? '') : '';
         status.textContent =
           'Enter 0.01 to 10 lb with up to two decimal places. Your previous step is unchanged.';
         return;
@@ -643,6 +655,7 @@
   <h3>Repeated weights</h3><p>Enter the weight on set 1 to fill the remaining weights for this lift. “From set 1” marks a default. Write over it to change it or clear it to leave it blank. Only sets with reps count.</p>
   <h3>When to increase weight</h3><p>Build reps at the same weight until every set reaches the top of the range. Move up by the smallest available step only if form stayed clean and you had the listed reps in reserve. If the plan adds a set, keep the weight steady first. The app can check your numbers, but only you can judge effort and form.</p>
   <p>For example, on two sets of 8–12 reps, 12 and 11 at 20 lb leaves one rep to add on set 2. After 12 and 12, consider a small increase next time. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9528903/" target="_blank" rel="noopener noreferrer">Research on adding reps or weight</a></p>
+  <h3>PowerBlock Elite EXP</h3><p>For the 5–50 lb model, the next setting after 10, 20, 30 or 40 lb is 5 lb heavier. All other increases are 2.5 lb. If the jump is too large, stay at the current weight. The app flags unexpected weights without changing your log. <a href="https://powerblock.com/pages/elite-exp-weight-range-guide/" target="_blank" rel="noopener noreferrer">See the weight chart</a></p>
   <h3>How the app reads progress</h3><p>The numbers with arrows are total reps from your last three complete performances of this lift, oldest first. Each needs the same weight and set count. A partial performance, different weight or two-week break resets the comparison. Your earlier cycles count too.</p>
   <p>If total reps rise, keep building. If they stay level, check rest and technique. If they fall twice, consider doing one fewer set. After 14 days away from a lift, ease back in. These are prompts to use with your judgment. You can set your dumbbell increment in Settings.</p>
   <h3>Log one set at a time</h3><p>Write pounds per dumbbell and reps. Tap the small reading to correct it. For a single-sided move, do both sides before logging the set and record reps per side. Rest 2–3 minutes on big lifts and 1–2 minutes on smaller exercises.</p>

@@ -732,6 +732,31 @@ nav button[aria-current='false'] {
   padding: 10px;
   font-size: 18px;
 }
+.equipment {
+  margin: 12px 0 6px;
+}
+.equipment button {
+  width: 100%;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-radius: 12px;
+  padding-block: 8px;
+}
+.equipment button span {
+  font-size: 15px;
+  font-weight: 500;
+}
+#eliteHelp a,
+.modalBody p a {
+  display: inline;
+  color: var(--deep);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 600;
+}
+#stepHelp {
+  margin-bottom: 10px;
+}
 .steps {
   margin-bottom: 12px;
   gap: 6px;
@@ -819,6 +844,10 @@ nav button[aria-current='false'] {
   color: #50565b;
   text-align: center;
   line-height: 1.24;
+}
+#advice[data-kind='check'] {
+  color: var(--deep);
+  font-weight: 650;
 }
 #advice[data-kind='increase'] {
   color: var(--green);

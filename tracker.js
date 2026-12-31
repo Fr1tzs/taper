@@ -29,6 +29,7 @@
     carry: {},
     trends: {},
     carryVersion,
+    equipment: 'elite',
     increment: null,
   });
   function validWeight(s, r) {
@@ -167,6 +168,7 @@
     const next = fresh();
     next.archives = [...state.archives, { key: archiveKey, ...summarize(state.logs) }];
     Object.assign(next, historyAfter(state));
+    next.equipment = state.equipment ?? next.equipment;
     next.increment = state.increment ?? null;
     return next;
   }

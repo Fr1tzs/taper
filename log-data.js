@@ -15,6 +15,10 @@
     v.archives ??= [];
     v.carry ??= {};
     v.trends ??= {};
+    // Earlier releases knew only a fixed step. The user's Elite EXP has
+    // gaps in that sequence. Keep existing entries and any custom step intact.
+    v.equipment ??= 'elite';
+    ok(v.equipment === 'elite' || v.equipment === 'custom');
     v.increment ??= null;
     ok(v.increment === null || Tracker.validIncrement(v.increment));
     ok(

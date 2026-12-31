@@ -1,7 +1,7 @@
 'use strict';
 const scope = new URL(self.registration.scope);
 const prefix = 'taper-shell:' + scope.pathname + ':';
-const cache = prefix + 'build-06';
+const cache = prefix + 'build-07';
 const files = [
   '.',
   'index.html',
