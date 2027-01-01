@@ -186,16 +186,16 @@
     if (glide) cancelAnimationFrame(glide);
     glide = 0;
   }
-  function coast(speed) {
+  function coast(speed, scroller) {
     stopGlide();
     let last = performance.now();
     function move(now) {
       const dt = Math.max(1, Math.min(40, now - last));
       last = now;
-      const before = window.scrollY;
-      window.scrollBy(0, speed * dt);
+      const before = scroller.scrollTop;
+      scroller.scrollTop += speed * dt;
       speed *= Math.exp(-dt / 215);
-      glide = Math.abs(speed) > 0.075 && window.scrollY !== before ? requestAnimationFrame(move) : 0;
+      glide = Math.abs(speed) > 0.075 && scroller.scrollTop !== before ? requestAnimationFrame(move) : 0;
     }
     glide = requestAnimationFrame(move);
   }
@@ -212,6 +212,7 @@
   }
   function bind(canvas, strokes, options) {
     const { notes = false, locked = false, onChange, tap } = options;
+    const scroller = canvas.closest('.notes,.sheet') || document.scrollingElement;
     const c = canvas.getContext('2d');
     let stroke = null,
       origin = null,
@@ -334,6 +335,9 @@
         });
     }
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Taps are handled on pointerup. Suppress the extra click that some browsers
+    // would send to a new control after the keypad changes the layout.
+    canvas.addEventListener('touchend', (e) => e.preventDefault(), { passive: false });
     canvas.addEventListener('pointerdown', (e) => {
       const isPen = e.pointerType === 'pen';
       if (e.button !== 0 || (!isPen && !e.isPrimary) || (active && (!isPen || active.pen))) return;
@@ -379,7 +383,7 @@
           if (dt > 1)
             start.speed = dt > 100 ? 0 : Math.max(-3, Math.min(3, 0.4 * start.speed + (0.6 * dy) / dt));
           start.at = e.timeStamp;
-          window.scrollBy(0, dy);
+          scroller.scrollTop += dy;
         }
         start.last = e.clientY;
         return;
@@ -417,7 +421,7 @@
         e.timeStamp - start.at < 65 &&
         Math.abs(start.speed) > 0.25
       )
-        coast(start.speed);
+        coast(start.speed, scroller);
       if (stroke && e.type === 'pointerup') sample(e);
       const wasTap = !start.moved && !api.pen;
       const s = stroke;

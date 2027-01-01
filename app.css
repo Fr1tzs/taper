@@ -809,9 +809,8 @@ nav button[aria-current='false'] {
   width: 100%;
   height: 100%;
 }
-.pad.typing canvas {
+.pad.typing:not(.drawing) canvas {
   opacity: 0;
-  pointer-events: none;
 }
 .pad .reading {
   display: none;

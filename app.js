@@ -14,6 +14,11 @@
   const label = (name, action, icon, extra = '') =>
     `<button class="icon" type="button" title="${name}" aria-label="${name}" data-act="${action}" ${extra}>${ico(icon)}</button>`;
   const cal = window.TrainingCalendar;
+  const keypad = TaperKeys.create(ico);
+  const compact = matchMedia('(max-width: 700px), (max-width: 1000px) and (max-height: 500px)');
+  const layout = () => document.documentElement.classList.toggle('phone', compact.matches);
+  layout();
+  compact.addEventListener('change', layout);
 
   const {
     weighted,
@@ -103,6 +108,7 @@
     saveTimer = setTimeout(save, 130);
   }
   function settle() {
+    keypad.close();
     OCR.flushAll();
     save();
   }
@@ -150,18 +156,28 @@
             `<button data-act="day" data-d="${i}" aria-label="${i === 6 ? 'Recovery' : dayTitle(i) + ', ' + slotName(i)}" aria-pressed="${day === i}" class="${view().logs[key]?.finished ? 'completed' : ''}">${cal.letter(i)}</button>`
         )
         .join('')}</div>`;
-    $('#header').innerHTML = `<div class="wrap top">${brand}${letters}
+    const summary = tab === 'Workout' ? `<div class="phoneSummary">${phoneSummary()}</div>` : '';
+    $('#header').innerHTML = `<div class="wrap top">${brand}${summary}${letters}
     <nav>${[
       ['Workout', 'Dumbbell'],
       ['Progress', 'ChartNoAxesColumn'],
       ['Library', 'Library'],
     ]
-      .filter(([a]) => a !== 'Workout' || tab !== 'Workout')
       .map(
         ([a, icon]) =>
           `<button data-act="${a}" aria-label="${a}" aria-current="${tab === a ? 'page' : 'false'}">${ico(icon, 23)}<span>${a}</span></button>`
       )
-      .join('')}${label('Settings', 'settings', 'Settings')}</nav></div>`;
+      .join(
+        ''
+      )}<button type="button" data-act="settings" aria-label="Settings">${ico('Settings', 23)}<span>Settings</span></button></nav></div>`;
+  }
+  function phoneSummary() {
+    if (history) return `<span>Read only</span>${statusText()}`;
+    const l = log(),
+      p = plan();
+    const count = total(p, l);
+    if (!count) return 'Recovery';
+    return `<strong>${slotName(view().day)}</strong>${l.finished ? statusText() : `<span>${done(p, l)} / ${count} sets</span>`}`;
   }
   function statusText() {
     if (history)
@@ -228,6 +244,10 @@
     adviceContext =
       !history && w ? { s, prev, sessions, nextSets: Tracker.nextSetCount(view(), s) } : null;
     if (adviceContext) adviceContext.weights = Tracker.recommendedWeights(s, sessions, state);
+    const showLast = prev.some((row) => row?.done);
+    const weightHeading = w
+      ? `<span>Lbs each${adviceContext ? `<span class="holdTip"${adviceContext.weights.some((v) => v !== null) ? '' : ' hidden'}><span class="holdWord"> · Hold</span><span class="tapWord">Tap</span> to use</span>` : ''}</span>`
+      : '';
     const rows = Array.from({ length: s.sets }, (_, j) => {
       const r = entry(l, s.id, j);
       function pad(f, what) {
@@ -236,20 +256,25 @@
         return `<div class="pad">
         ${last ? `<small class="lastValue" aria-hidden="true">Last ${esc(last)}</small>` : ''}
         ${!history && f === 'w' ? '<span class="ghost" aria-hidden="true" hidden></span>' : ''}
-        <input aria-label="${text}" data-field="${f}" data-id="${s.id}" data-row="${j}" inputmode="${f === 'w' ? 'decimal' : 'numeric'}" autocomplete="off" spellcheck="false" maxlength="${f === 'w' ? 6 : 3}" value="${esc(r?.[f])}" ${history ? 'readonly' : ''}>
+        <input aria-label="${text}" data-field="${f}" data-id="${s.id}" data-row="${j}" inputmode="none" autocomplete="off" spellcheck="false" maxlength="${f === 'w' ? 6 : 3}" value="${esc(r?.[f])}" ${history ? 'readonly' : ''}>
         <canvas class="digits" aria-hidden="true"></canvas>
         ${!history && f === 'w' && j ? '<small class="fromFirst" hidden>From set 1</small>' : ''}
         <button type="button" class="reading" ${history ? 'disabled' : ''}></button>
         ${history ? '' : label('Clear ' + text, 'erase', 'X')}
       </div>`;
       }
-      return `<div class="setrow ${r?.done ? 'logged' : ''}"><b>${j + 1}${ico('Check', 19)}</b>${w ? pad('w', 'pounds per dumbbell') : ''}${pad('r', sec ? 'seconds' : 'repetitions')}</div>`;
+      const prior = prev[j];
+      const previous = prior?.done
+        ? (w ? esc(prior.w) + ' × ' : '') + esc(prior.r) + (sec ? 's' : '')
+        : '–';
+      const comparison = showLast ? `<span class="lastSet" aria-hidden="true">${previous}</span>` : '';
+      return `<div class="setrow ${r?.done ? 'logged' : ''}"><b>${j + 1}${ico('Check', 19)}</b>${comparison}${w ? pad('w', 'pounds per dumbbell') : ''}${pad('r', sec ? 'seconds' : 'repetitions')}</div>`;
     }).join('');
-    return `<article class="lift ${w ? '' : 'single'}" id="lift${i}">
+    return `<article class="lift ${w ? '' : 'single'} ${showLast ? 'hasPrevious' : ''}" id="lift${i}">
     <div class="liftHead"><div class="liftName"><h1>${m.name}</h1>
       <div class="target">${s.sets} sets × ${reps(s)} <span>·</span> ${plan().effort}${plan().optional ? ' · Optional' : ''}</div></div>
       ${!history && base.alternatives.length ? label('Swap ' + m.name, 'swap', 'ArrowLeftRight', `data-i="${i}"`) : ''}${video(s.id)}</div>
-    <div class="setlabels"><span>Set</span>${w ? '<span>Lbs each' + (adviceContext ? '<span class="holdTip"' + (adviceContext.weights.some((v) => v !== null) ? '' : ' hidden') + '> · Hold to use</span>' : '') + '</span>' : ''}<span>${sec ? 'Sec' : 'Reps'}${s.side ? ' / ' + s.side : ''}</span></div>
+    <div class="setlabels"><span>Set</span>${showLast ? '<span class="lastSet">Last</span>' : ''}${weightHeading}<span>${sec ? 'Sec' : 'Reps'}${s.side ? ' / ' + s.side : ''}</span></div>
     ${rows}
     ${adviceContext ? '<div class="adviceRow"><div id="advice" role="status" aria-live="polite"></div><button type="button" class="applyPlan" data-act="applyPlan" hidden></button></div>' : ''}
   </article>`;
@@ -260,6 +285,8 @@
     updateAdvice();
     const el = $('#setStatus');
     if (el && !history && p.slots.length) el.textContent = done(p, l) + ' / ' + total(p, l) + ' sets';
+    const summary = $('.phoneSummary');
+    if (summary) summary.innerHTML = phoneSummary();
     const day = $('.letters [aria-pressed=true]');
     day?.classList.toggle('completed', !!l.finished);
     const status = $('#status');
@@ -306,12 +333,11 @@
     const source = pad.querySelector('.fromFirst');
     if (hint)
       weightFields.set(d.row, () => {
-        if (pendingRead || pad.classList.contains('drawing') || field === document.activeElement) return;
+        if (pendingRead || pad.classList.contains('drawing') || keypad.isActive(field)) return;
         field.value = entry(log(), d.id, d.row)?.w || '';
         sync();
       });
-    let pendingRead = false,
-      edited = false;
+    let pendingRead = false;
     function sync() {
       if (source) {
         const shown =
@@ -328,15 +354,19 @@
       if (hint) {
         const value = adviceContext.weights[d.row];
         hint.textContent = value === null ? '' : String(value);
+        hint.classList.toggle('long', hint.textContent.length > 4);
         hint.hidden =
-          value === null ||
-          !!(field.value || strokes.length || pendingRead || field === document.activeElement);
+          value === null || !!(field.value || strokes.length || pendingRead || keypad.isActive(field));
         if (value !== null && !field.value && !strokes.length)
-          details.push(`Suggested ${value} lb. Hold or press Enter to use.`);
+          details.push(
+            `Suggested ${value} lb. ${compact.matches ? 'Tap' : 'Hold'} or press Enter to use.`
+          );
       }
       if (details.length) field.setAttribute('aria-description', details.join(' '));
       else field.removeAttribute('aria-description');
+      field.classList.toggle('long', field.value.length > 4);
       pad.classList.toggle('written', !!strokes.length);
+      pad.classList.toggle('unfilled', !field.value && !strokes.length && (!hint || hint.hidden));
       if (erase) erase.disabled = !strokes.length && !field.value;
       reading.textContent = pendingRead ? '…' : field.value || '?';
       reading.setAttribute(
@@ -350,9 +380,10 @@
     function type() {
       if (history) return;
       pad.classList.remove('drawing');
-      OCR.flush(field);
-      field.focus();
-      field.select();
+      keypad.open(field);
+    }
+    function finishInk() {
+      if (!OCR.pending && !$('.pad.drawing')) keypad.finishInk();
     }
     function recognize() {
       pendingRead = false;
@@ -360,6 +391,7 @@
       field.value = Ink.read(strokes, f === 'w', Math.min(65, 12288 / Math.max(1, canvas.clientHeight)));
       updateRow(d, field.value, strokes);
       sync();
+      finishInk();
     }
     function canAccept() {
       return !!(
@@ -377,6 +409,7 @@
       );
     }
     function accept() {
+      if (!keypad.isActive(field)) keypad.close();
       if (!canAccept()) return;
       drag = null;
       field.value = hint.textContent;
@@ -397,7 +430,11 @@
       },
       accept,
       locked: !!history,
-      tap: type,
+      tap() {
+        if (compact.matches && hint && !hint.hidden && canAccept()) {
+          accept();
+        } else type();
+      },
       limit: () => toast('Clear this field before writing more.'),
       begin() {
         pad.classList.add('drawing');
@@ -408,6 +445,7 @@
         pad.classList.remove('drawing');
         if (pendingRead) OCR.schedule(field, recognize);
         sync();
+        finishInk();
       },
       onChange(points) {
         pad.classList.remove('drawing');
@@ -417,6 +455,7 @@
           field.value = '';
           updateRow(d, '', []);
         } else {
+          keypad.pauseForInk();
           OCR.schedule(field, recognize);
         }
         sync();
@@ -424,48 +463,40 @@
     });
     sync();
     if (history) return;
-    field.addEventListener('focus', () => {
-      if (hint) hint.hidden = true;
-      OCR.flush(field);
-      pad.classList.add('typing');
-    });
-    field.addEventListener('blur', () => {
-      if (edited && !field.value && strokes.length) ink.clear();
-      if (edited && f === 'w' && d.row === '0') updateRow(d, field.value);
-      edited = false;
-      pad.classList.remove('typing');
-      sync();
-      save();
-    });
-    field.addEventListener('input', () => {
-      edited = true;
-      field.value =
-        f === 'w'
-          ? field.value
-              .replace(/[^\d.,]/g, '')
-              .replaceAll(',', '.')
-              .replace(/(\..*)\./g, '$1')
-          : field.value.replace(/\D/g, '');
-      updateRow(d, field.value, undefined, true);
-      sync();
-    });
-    field.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        if (!edited && canAccept()) accept();
-        field.blur();
-      }
+    keypad.bind(field, {
+      label: `Set ${Number(d.row) + 1} · ${f === 'w' ? 'Lbs each' : Number(d.id) === 10 ? 'Seconds' : 'Reps'}`,
+      decimal: f === 'w',
+      disabled: () => !!(history || blocked || writing),
+      suggestion: () => (canAccept() ? hint.textContent : null),
+      accept,
+      begin() {
+        OCR.flush(field);
+        pad.classList.add('typing');
+        sync();
+      },
+      input(value, key) {
+        if (key === 'clear' && strokes.length) ink.clear();
+        else updateRow(d, value, undefined, true);
+        sync();
+      },
+      finish(edited) {
+        if (edited && !field.value && strokes.length && !pendingRead) ink.clear();
+        if (edited && f === 'w' && d.row === '0') updateRow(d, field.value);
+        pad.classList.remove('typing');
+        sync();
+        save();
+      },
     });
     reading.addEventListener('click', type);
     function clear(e) {
       if (erase.disabled || !erase.isConnected) return;
       e.preventDefault();
-      edited = false;
+      keypad.close();
       ink.clear();
-      field.blur();
       save();
     }
     erase.addEventListener('pointerdown', (e) => e.preventDefault());
+    erase.addEventListener('touchend', (e) => e.preventDefault(), { passive: false });
     erase.addEventListener('pointerup', clear);
     erase.addEventListener('click', (e) => {
       if (!e.detail) clear(e);
@@ -656,6 +687,7 @@
     ${list}</section><section class="panel"><h2>Exercise history</h2><div id="sessions">${moves.map((m) => historyFor(m.id)).join('') || '<p class="empty">Enter a set to see your history here.</p>'}</div></section></div></div>`;
   }
   function render() {
+    keypad.close(false);
     weightFields.clear();
     adviceContext = null;
     OCR.reset();
@@ -669,6 +701,7 @@
     alerts();
   }
   function dialog(title, body) {
+    keypad.close();
     mod.innerHTML = `<div class="modalHead"><h2 id="modalTitle">${title}</h2>${label('Close', 'close', 'X')}</div><div class="modalBody">${body}</div>`;
     if (!mod.open) mod.showModal();
     mod.scrollTop = 0;
@@ -685,9 +718,9 @@
   <div class="filters steps" role="group" aria-labelledby="stepHelp">
   ${[null, 1, 1.25, 2.5, 5].map((step) => `<button type="button" data-step="${step || ''}" aria-pressed="${state.equipment === 'custom' && state.increment === step}" ${history || blocked ? 'disabled' : ''}>${step ? step + ' lb' : 'Any'}</button>`).join('')}
   </div>
-  <label class="otherStep">Custom step in lb <input id="increment" type="text" inputmode="decimal" autocomplete="off" maxlength="5" placeholder="0.01–10" value="${state.equipment === 'custom' ? (state.increment ?? '') : ''}" ${history || blocked ? 'disabled' : ''}></label>
+  <label class="otherStep">Custom step in lb <input id="increment" type="text" inputmode="none" autocomplete="off" maxlength="5" placeholder="0.01–10" value="${state.equipment === 'custom' ? (state.increment ?? '') : ''}" ${history || blocked ? 'disabled' : ''}></label>
   <small id="stepStatus" role="status">${history ? 'Return to the current rotation to change this setting.' : ''}</small>
-  <h3>Logging sets</h3><p>Faint gray weights are suggestions. Hold for a moment to use one, tap to type, or write with your Pencil. The number labeled Last is your previous entry. Enter the weight once on set 1. Holding a suggestion fills matching sets and leaves different suggestions in place. When typing or writing, the remaining sets use the first weight until you enter a different number, clear the weight, or finish that set. Reps always start blank.</p>
+  <h3>Logging sets</h3><p>Tap a number field to open the keypad. Next moves to the next field. On phones, tap a suggested weight to use it, then tap again to change it. On tablets, hold the suggestion or write with your Pencil. Last shows your previous sets. Enter the weight once on set 1. Accepting a suggestion fills matching sets and leaves different suggestions in place. When typing or writing, the remaining sets use the first weight until you enter a different number, clear the weight, or finish that set. Reps always start blank.</p>
   <h3>Apple Pencil</h3><p>Write with your Pencil. Swipe left or right with a finger to change exercises. Recognition runs after a brief pause. Tap the small reading to correct it without losing your ink. Tap × to clear just that box. Sets save as soon as all required values are valid. Recognition runs on this device.</p>
   <h3>Training rotation</h3><p>Workouts A–F lead to Recovery. Take time off whenever you need it. From Recovery, choose A to continue. Earlier workouts stay in Progress.</p>
   <h3>Save your training</h3><p>Weights, reps and notes stay in this app on this device. Export your history before clearing site data, switching devices or moving from Safari to the Home Screen app.</p>
@@ -737,9 +770,15 @@
       }
       setStep(Number(value));
     });
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') input.blur();
-    });
+    if (!input.disabled)
+      keypad.bind(input, {
+        label: 'Step · lb',
+        decimal: true,
+        precision: 2,
+        finish(edited) {
+          if (edited) input.dispatchEvent(new Event('change'));
+        },
+      });
     const el = $('#cacheable');
     (async () => {
       let ready = false;
@@ -759,8 +798,8 @@
       `<h3>One ongoing routine</h3><p>Repeat Push, Legs, then Pull & neck twice through workouts A–F. Start with an easy warm-up set. Swipe to Notes to skip remaining sets if you stop early. Take time to recover after F. Select A from Recovery when you’re ready. Your place stays saved across days off.</p>
   <h3>One-time ramp-up</h3><p>For your first two rotations, learn the lifts with two working sets and about three clean reps in reserve. During the next two rotations, add the listed sets as you recover and leave two reps in reserve.</p>
   <p>From the fifth rotation onward, keep the full routine with one or two reps in reserve. Progress through reps or weight. Your training volume stays at this level when you return to A. You can always reduce sets if recovery suffers.</p>
-  <h3>Reading the log</h3><p>Each corner shows the last entry for that set. A faint weight in the center is the suggestion for this session. Hold it until the color fills the space, or focus the empty weight and press Enter. Moving away or lifting early cancels the hold. You can always write or type instead. Reps are yours to record.</p>
-  <h3>Repeated weights</h3><p>Enter the weight on set 1 to fill the remaining weights for this lift. Holding a suggested weight on set 1 fills only matching sets. “From set 1” marks a default. Write over it to change it or clear it to leave it blank. Only sets with reps count.</p>
+  <h3>Reading the log</h3><p>Last shows your previous numbers beside each set on phones and in the corners on tablets. Tap a suggested weight on your phone or hold it on your tablet until the color fills the space. Tap a field to use the keypad. Press Enter on a blank weight to accept a suggestion with a physical keyboard. You can always write or type instead. Reps are yours to record.</p>
+  <h3>Repeated weights</h3><p>Enter the weight on set 1 to fill the remaining weights for this lift. Accepting a suggested weight on set 1 fills only matching sets. “From set 1” marks a default. Write over it to change it or clear it to leave it blank. Only sets with reps count.</p>
   <h3>When to add reps</h3><p>Taper compares the next available weight with your current weight per dumbbell. Build toward the target one clean rep at a time. You can repeat a session if needed. Keep the listed reps in reserve.</p>
   <p>For increases up to 10%, use the usual top of the rep range. For jumps over 10% through 20%, add one rep to that target. Over 20% through 30%, add three. Above 30%, add five. Use your form and effort to decide when you’re ready.</p>
   <h3>When to add weight</h3><p>Hit the target on every set in two consecutive sessions with the same weights and set count. For jumps up to 10%, try the next weight across all sets. For larger jumps, try it on set 1 and use the previous weight for the rest. If the program adds a set, adapt to that first.</p>
@@ -987,7 +1026,7 @@
     if (
       canMove() &&
       !Ink.busy() &&
-      !e.target.matches('input,textarea') &&
+      !e.target.closest('input,textarea,#keypad') &&
       ['ArrowLeft', 'ArrowRight'].includes(e.key)
     ) {
       e.preventDefault();
@@ -1133,6 +1172,9 @@
         toast('Another tab changed your log. Reload to review.');
       }
     }
+  });
+  mod.addEventListener('close', () => {
+    if (mod.querySelector('#keypad')) keypad.close();
   });
   mod.addEventListener('click', (e) => {
     if (e.target === mod) {
